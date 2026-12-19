@@ -211,6 +211,11 @@ class Executor:
             logger.info(f"Removed {before - len(all_papers)} duplicate papers across sources")
         logger.info(f"Total {len(all_papers)} papers retrieved from all sources")
         topic_order = list(self.config.executor.get('topic_order', []) or [])
+        if not topic_order:
+            # 没写 topic_order 时，主题顺序自动沿用 journal 主题的书写顺序，不用维护两处
+            topic_order = [str(b.get('topic', ''))
+                        for b in self.config.source.get('journal', {}).get('topics', [])
+                        if str(b.get('topic', ''))]
         if topic_order:
             logger.info(f'Using fixed topic order: {topic_order}')
             all_papers = order_by_topic(all_papers, topic_order, self.config.executor.max_paper_num)
