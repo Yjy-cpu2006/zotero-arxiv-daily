@@ -17,16 +17,21 @@ import requests
 from loguru import logger
 
 from .base import BaseRetriever, register_retriever
+from ._state import load_seen, mark_seen
 from ..protocol import Paper
 
 EUROPE_PMC_API = "https://www.ebi.ac.uk/europepmc/webservices/rest/search"
 USER_AGENT = "zotero-arxiv-daily (https://github.com/TideDra/zotero-arxiv-daily)"
 REQUEST_TIMEOUT = (10, 90)
 PAGE_SIZE = 50
+# 每条检索式最多翻几页（Europe PMC 用 cursorMark 翻页，不占额外配额）
+MAX_PAGES = 3
 # 向前查多少天的出版记录；收录通常滞后出版 1～3 天
 PUBLICATION_LOOKBACK_DAYS = 10
 # 调试模式下取最近几天的收录，保证有样本
 DEBUG_INDEX_DAYS = 7
+# 正式运行取近几天的收录日；重复由 .state 去重清单挡掉
+INDEX_DAYS = 3
 
 TAG_PATTERN = re.compile(r"<[^>]+>")
 
@@ -76,14 +81,17 @@ class JournalRetriever(BaseRetriever):
         today = date.today()
         if self.config.executor.debug:
             return today - timedelta(days=DEBUG_INDEX_DAYS), today - timedelta(days=1)
-        # 只取运行日前一天的收录：相邻两天的运行各自对应不同的收录日
-        return today - timedelta(days=1), today - timedelta(days=1)
+        # 放宽到近 3 天的收录日：晚收录的论文不再被漏掉，重复由 .state 去重清单挡掉
+        return today - timedelta(days=INDEX_DAYS), today - timedelta(days=1)
 
     def _retrieve_raw_papers(self) -> list[dict]:
         today = date.today()
         window_start, window_end = self._index_window()
         publish_from = today - timedelta(days=PUBLICATION_LOOKBACK_DAYS)
+        already_sent = load_seen()
         seen_ids: set[str] = set()
+        fresh_ids: set[str] = set()
+        skipped = 0
         raw_papers: list[dict] = []
         for topic, queries in self.topic_blocks:
             for query in queries:
@@ -91,34 +99,52 @@ class JournalRetriever(BaseRetriever):
                     f"({query}) AND SRC:med "
                     f"AND FIRST_PDATE:[{publish_from.isoformat()} TO {today.isoformat()}]"
                 )
-                try:
-                    response = requests.get(
-                        valid_url(EUROPE_PMC_API),
-                        params={
-                            "query": full_query,
-                            "format": "json",
-                            "pageSize": PAGE_SIZE,
-                            "resultType": "core",
-                        },
-                        headers={"User-Agent": USER_AGENT},
-                        timeout=REQUEST_TIMEOUT,
-                    )
-                    response.raise_for_status()
-                    results = response.json().get("resultList", {}).get("result", []) or []
-                except Exception as exc:
-                    logger.warning(f"Europe PMC query failed ({query}): {exc}")
-                    continue
-                logger.info(f"Journal query '{query}' returned {len(results)} results")
-                for item in results:
-                    item_id = str(item.get("id") or item.get("doi") or "")
-                    if not item_id or item_id in seen_ids:
-                        continue
-                    index_date = (item.get("firstIndexDate") or "")[:10]
-                    if not (window_start.isoformat() <= index_date <= window_end.isoformat()):
-                        continue
-                    item["_topic"] = topic
-                    seen_ids.add(item_id)
-                    raw_papers.append(item)
+                cursor = "*"
+                for page in range(1, MAX_PAGES + 1):
+                    try:
+                        response = requests.get(
+                            valid_url(EUROPE_PMC_API),
+                            params={
+                                "query": full_query,
+                                "format": "json",
+                                "pageSize": PAGE_SIZE,
+                                "resultType": "core",
+                                "cursorMark": cursor,
+                            },
+                            headers={"User-Agent": USER_AGENT},
+                            timeout=REQUEST_TIMEOUT,
+                        )
+                        response.raise_for_status()
+                        payload = response.json()
+                        results = payload.get("resultList", {}).get("result", []) or []
+                    except Exception as exc:
+                        logger.warning(f"Europe PMC query failed ({query}, page {page}): {exc}")
+                        break
+                    logger.info(f"Journal query '{query}' page {page} returned {len(results)} results")
+                    in_window = 0
+                    for item in results:
+                        item_id = str(item.get("id") or item.get("doi") or "")
+                        if not item_id or item_id in seen_ids:
+                            continue
+                        index_date = (item.get("firstIndexDate") or "")[:10]
+                        if not (window_start.isoformat() <= index_date <= window_end.isoformat()):
+                            continue
+                        in_window += 1
+                        if item_id in already_sent:
+                            skipped += 1
+                            continue
+                        item["_topic"] = topic
+                        seen_ids.add(item_id)
+                        fresh_ids.add(item_id)
+                        raw_papers.append(item)
+                    next_cursor = payload.get("nextCursorMark")
+                    # 整页都不在窗口内说明已按收录时间翻过界，不必继续翻页
+                    if len(results) < PAGE_SIZE or not next_cursor or next_cursor == cursor or in_window == 0:
+                        break
+                    cursor = next_cursor
+        if skipped:
+            logger.info(f"Skipped {skipped} already-sent journal papers")
+        mark_seen(fresh_ids)
         if self.config.executor.debug:
             raw_papers = raw_papers[:10]
         return raw_papers
