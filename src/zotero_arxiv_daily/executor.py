@@ -100,10 +100,10 @@ def order_by_topic(papers: list, topic_order: list, max_paper_num: int) -> list:
     ordered: list = []
     for topic in topic_order:
         ordered.extend(by_topic[topic][:per_topic])
-    # 期刊某主题当天候选不足时，剩余名额由预印本（及其他主题超额）补齐
+    # 期刊某主题当天候选不足时，剩余名额由预印本（及其他主题超额）补齐；期刊超额的最后进
+    ordered.extend(others)
     for topic in topic_order:
         ordered.extend(by_topic[topic][per_topic:])
-    ordered.extend(others)
     return ordered[:max_paper_num]
 
 
