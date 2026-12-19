@@ -11,6 +11,68 @@ from .construct_email import render_email
 from .utils import send_email
 from openai import OpenAI
 from tqdm import tqdm
+from .protocol import Paper
+import re
+
+
+DOI_PATTERN = re.compile(r"10\.\d{4,9}/\S+")
+TITLE_NON_ALNUM = re.compile(r"[^a-z0-9]+")
+
+
+def _has_direct_pdf(paper: Paper) -> bool:
+    return bool(paper.pdf_url) and not paper.pdf_url.startswith("https://doi.org/")
+
+
+def _dedupe_keys(paper: Paper) -> list[str]:
+    """同一篇论文的两种身份：DOI（优先取落地页）与规范化标题。"""
+    doi = ""
+    for candidate in (paper.url, paper.pdf_url):
+        m = DOI_PATTERN.search(candidate or "")
+        if m:
+            doi = m.group(0).lower().rstrip(".")
+            break
+    title = TITLE_NON_ALNUM.sub(" ", (paper.title or "").lower()).strip()
+    keys = []
+    if doi:
+        keys.append("doi:" + doi)
+    if title:
+        keys.append("title:" + title)
+    return keys
+
+
+def dedupe_papers(papers: list[Paper]) -> list[Paper]:
+    """多个来源会返回同一篇论文：按 DOI 或标题去重，优先保留带 PDF 直链的那条。
+
+    一篇论文可能同时有 DOI 和标题两个键，另一个来源的同篇论文可能只命中其中一个，
+    所以任一键已存在就算重复，并把新论文登记到它的全部键上，保证链式也能对上。
+    """
+    by_key: dict[str, Paper] = {}
+    first_key: dict[int, str] = {}
+    for paper in papers:
+        keys = _dedupe_keys(paper)
+        hit = next((by_key[k] for k in keys if k in by_key), None)
+        if hit is None:
+            if not keys:
+                keys = [f"none:{id(paper)}"]
+            for k in keys:
+                by_key[k] = paper
+            first_key[id(paper)] = keys[0]
+            continue
+        if _has_direct_pdf(paper) and not _has_direct_pdf(hit):
+            # 用新条目替换旧条目在所有键上的登记
+            for k, v in list(by_key.items()):
+                if v is hit:
+                    by_key[k] = paper
+            for k in keys:
+                by_key[k] = paper
+            first_key[id(paper)] = first_key.pop(id(hit), keys[0])
+    seen: set[int] = set()
+    result: list[Paper] = []
+    for paper in by_key.values():
+        if id(paper) not in seen:
+            seen.add(id(paper))
+            result.append(paper)
+    return result
 
 
 def normalize_path_patterns(patterns: list[str] | ListConfig | None, config_key: str) -> list[str] | None:
@@ -105,6 +167,10 @@ class Executor:
                 continue
             logger.info(f"Retrieved {len(papers)} {source} papers")
             all_papers.extend(papers)
+        before = len(all_papers)
+        all_papers = dedupe_papers(all_papers)
+        if len(all_papers) < before:
+            logger.info(f"Removed {before - len(all_papers)} duplicate papers across sources")
         logger.info(f"Total {len(all_papers)} papers retrieved from all sources")
         reranked_papers = []
         if len(all_papers) > 0:
