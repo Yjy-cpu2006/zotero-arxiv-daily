@@ -2,14 +2,20 @@ from dataclasses import dataclass
 from typing import Optional, TypeVar
 from datetime import datetime
 import re
+import time
 import tiktoken
-from openai import OpenAI
+from openai import OpenAI, RateLimitError, APIStatusError, APIConnectionError, APITimeoutError
 from loguru import logger
 import json
 RawPaperItem = TypeVar('RawPaperItem')
 
+# 限流/网络类错误的重试参数：最多尝试 6 次，间隔从 15s 起线性递增（最坏共等待 225s）。
+# 服务商通道偶发 429，而调用方对失败一律兜底为原文摘要，不重试会让该论文静默丢失中文摘要。
+_LLM_MAX_ATTEMPTS = 6
+_LLM_RETRY_BASE_WAIT = 15
 
-def _request_llm(openai_client: OpenAI, llm_params: dict, messages: list[dict]) -> str:
+
+def _request_llm_once(openai_client: OpenAI, llm_params: dict, messages: list[dict]) -> str:
     api_mode = llm_params.get("api_mode", "chat_completion")
     generation_kwargs = dict(llm_params.get("generation_kwargs", {}))
 
@@ -34,6 +40,25 @@ def _request_llm(openai_client: OpenAI, llm_params: dict, messages: list[dict]) 
         f"Unsupported llm.api_mode: {api_mode}. "
         "Expected 'chat_completion' or 'response'."
     )
+
+
+def _request_llm(openai_client: OpenAI, llm_params: dict, messages: list[dict]) -> str:
+    for attempt in range(1, _LLM_MAX_ATTEMPTS + 1):
+        try:
+            return _request_llm_once(openai_client, llm_params, messages)
+        except (RateLimitError, APIStatusError, APIConnectionError, APITimeoutError) as e:
+            # 4xx（鉴权、参数、模型名等）重试也无济于事，只有 429 和 5xx 才等
+            if isinstance(e, APIStatusError) and e.status_code < 500 and not isinstance(e, RateLimitError):
+                raise
+            if attempt == _LLM_MAX_ATTEMPTS:
+                raise
+            wait = _LLM_RETRY_BASE_WAIT * attempt
+            logger.warning(
+                f"LLM request hit {type(e).__name__} "
+                f"(attempt {attempt}/{_LLM_MAX_ATTEMPTS}), retrying in {wait}s"
+            )
+            time.sleep(wait)
+    raise RuntimeError("unreachable")
 
 
 @dataclass
