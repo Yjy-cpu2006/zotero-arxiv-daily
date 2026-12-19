@@ -19,6 +19,7 @@ import requests
 from loguru import logger
 
 from .base import BaseRetriever, register_retriever
+from ._state import load_seen, mark_seen
 from ..protocol import Paper
 
 OPENALEX_API = "https://api.openalex.org/works"
@@ -29,6 +30,10 @@ PER_PAGE = 200
 PUBLICATION_LOOKBACK_DAYS = 10
 # 调试模式下取最近几天的收录，保证有样本
 DEBUG_INDEX_DAYS = 7
+# 正式运行取近几天的收录日；重复由 .state 去重清单挡掉
+INDEX_DAYS = 3
+# 每条检索式最多翻几页
+MAX_PAGES = 2
 
 NON_ALNUM = re.compile(r"[^a-z0-9]+")
 
@@ -88,53 +93,73 @@ class OpenAlexRetriever(BaseRetriever):
         today = date.today()
         if self.config.executor.debug:
             return today - timedelta(days=DEBUG_INDEX_DAYS), today - timedelta(days=1)
-        # 只取运行日前一天的收录：相邻两天的运行各自对应不同的收录日
-        return today - timedelta(days=1), today - timedelta(days=1)
+        return today - timedelta(days=INDEX_DAYS), today - timedelta(days=1)
 
     def _retrieve_raw_papers(self) -> list[dict]:
         today = date.today()
         window_start, window_end = self._index_window()
         publish_from = today - timedelta(days=PUBLICATION_LOOKBACK_DAYS)
+        already_sent = load_seen()
         seen_ids: set[str] = set()
+        fresh_ids: set[str] = set()
+        skipped = 0
         raw_papers: list[dict] = []
         for topic, queries in self.topic_blocks:
             for query in queries:
-                params = {
-                    "search": query,
-                    # type:article 已排除预印本（OpenAlex 把预印本单独归为 preprint）
-                    "filter": f"type:article,from_publication_date:{publish_from.isoformat()}",
-                    "sort": "publication_date:desc",
-                    "per_page": PER_PAGE,
-                    "select": (
-                        "id,doi,title,created_date,publication_date,"
-                        "primary_location,open_access,best_oa_location,"
-                        "abstract_inverted_index,authorships"
-                    ),
-                    "api_key": self.api_key,
-                }
-                try:
-                    response = requests.get(
-                        valid_url(OPENALEX_API),
-                        params=params,
-                        headers={"User-Agent": USER_AGENT},
-                        timeout=REQUEST_TIMEOUT,
-                    )
-                    response.raise_for_status()
-                    results = response.json().get("results", []) or []
-                except Exception as exc:
-                    logger.warning(f"OpenAlex query failed ({query}): {exc}")
-                    continue
-                logger.info(f"OpenAlex query '{query}' returned {len(results)} results")
-                for item in results:
-                    item_id = str(item.get("id") or item.get("doi") or "")
-                    if not item_id or item_id in seen_ids:
-                        continue
-                    created = (item.get("created_date") or "")[:10]
-                    if not (window_start.isoformat() <= created <= window_end.isoformat()):
-                        continue
-                    item["_topic"] = topic
-                    seen_ids.add(item_id)
-                    raw_papers.append(item)
+                cursor = "*"
+                for page in range(1, MAX_PAGES + 1):
+                    params = {
+                        "search": query,
+                        # type:article 已排除预印本（OpenAlex 把预印本单独归为 preprint）
+                        "filter": f"type:article,from_publication_date:{publish_from.isoformat()}",
+                        "sort": "publication_date:desc",
+                        "per_page": PER_PAGE,
+                        "select": (
+                            "id,doi,title,created_date,publication_date,"
+                            "primary_location,open_access,best_oa_location,"
+                            "abstract_inverted_index,authorships"
+                        ),
+                        "api_key": self.api_key,
+                    }
+                    if cursor != "*":
+                        params["cursor"] = cursor
+                    try:
+                        response = requests.get(
+                            valid_url(OPENALEX_API),
+                            params=params,
+                            headers={"User-Agent": USER_AGENT},
+                            timeout=REQUEST_TIMEOUT,
+                        )
+                        response.raise_for_status()
+                        payload = response.json()
+                        results = payload.get("results", []) or []
+                    except Exception as exc:
+                        logger.warning(f"OpenAlex query failed ({query}, page {page}): {exc}")
+                        break
+                    logger.info(f"OpenAlex query '{query}' page {page} returned {len(results)} results")
+                    in_window = 0
+                    for item in results:
+                        item_id = str(item.get("id") or item.get("doi") or "")
+                        if not item_id or item_id in seen_ids:
+                            continue
+                        created = (item.get("created_date") or "")[:10]
+                        if not (window_start.isoformat() <= created <= window_end.isoformat()):
+                            continue
+                        in_window += 1
+                        if item_id in already_sent:
+                            skipped += 1
+                            continue
+                        item["_topic"] = topic
+                        seen_ids.add(item_id)
+                        fresh_ids.add(item_id)
+                        raw_papers.append(item)
+                    next_cursor = (payload.get("meta") or {}).get("next_cursor")
+                    if len(results) < PER_PAGE or not next_cursor or next_cursor == cursor or in_window == 0:
+                        break
+                    cursor = next_cursor
+        if skipped:
+            logger.info(f"Skipped {skipped} already-sent OpenAlex papers")
+        mark_seen(fresh_ids)
         if self.config.executor.debug:
             raw_papers = raw_papers[:10]
         return raw_papers
