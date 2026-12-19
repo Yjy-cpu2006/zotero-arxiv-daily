@@ -132,13 +132,14 @@ class Executor:
         self.retrievers = {
             source: get_retriever_cls(source)(config) for source in config.executor.source
         }
+        self.openai_client = OpenAI(api_key=config.llm.api.key, base_url=config.llm.api.base_url)
         self._reranker = None
+
     @property
     def reranker(self):
         if self._reranker is None:
             self._reranker = get_reranker_cls(self.config.executor.reranker)(self.config)
         return self._reranker
-        self.openai_client = OpenAI(api_key=config.llm.api.key, base_url=config.llm.api.base_url)
     def fetch_zotero_corpus(self) -> list[CorpusPaper]:
         logger.info("Fetching zotero corpus")
         zot = zotero.Zotero(self.config.zotero.user_id, 'user', self.config.zotero.api_key)
@@ -210,6 +211,7 @@ class Executor:
         if len(all_papers) < before:
             logger.info(f"Removed {before - len(all_papers)} duplicate papers across sources")
         logger.info(f"Total {len(all_papers)} papers retrieved from all sources")
+        reranked_papers = []
         topic_order = list(self.config.executor.get('topic_order', []) or [])
         if not topic_order:
             # 没写 topic_order 时，主题顺序自动沿用 journal 主题的书写顺序，不用维护两处
