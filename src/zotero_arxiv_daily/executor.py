@@ -75,6 +75,39 @@ def dedupe_papers(papers: list[Paper]) -> list[Paper]:
     return result
 
 
+"""按固定主题分配论文的排序逻辑。
+
+用户固定六个主题：生物制药、微生物、小球藻与微藻、合成生物学、微生物与生化药学、生物学。
+推荐不再按 Zotero 库的向量相似度（粗信号，且库里大部分是每日雷达自己的输出，会自我强化），
+改为：期刊论文按命中的主题、每个主题最多 N 篇依次排列；预印本（无主题标签）排在之后，填满剩余名额。
+"""
+
+CATEGORY_THEME_MAP = {}
+
+
+def order_by_topic(papers: list, topic_order: list, max_paper_num: int) -> list:
+    if not topic_order:
+        return papers[:max_paper_num]
+    per_topic = max(1, max_paper_num // max(1, len(topic_order)))
+    by_topic: dict[str, list] = {t: [] for t in topic_order}
+    others: list = []
+    for paper in papers:
+        bucket = by_topic.get(getattr(paper, "topic", None) or "")
+        if bucket is None:
+            others.append(paper)
+        else:
+            bucket.append(paper)
+    ordered: list = []
+    for topic in topic_order:
+        ordered.extend(by_topic[topic][:per_topic])
+    # 期刊某主题当天候选不足时，剩余名额由预印本（及其他主题超额）补齐
+    for topic in topic_order:
+        ordered.extend(by_topic[topic][per_topic:])
+    ordered.extend(others)
+    return ordered[:max_paper_num]
+
+
+
 def normalize_path_patterns(patterns: list[str] | ListConfig | None, config_key: str) -> list[str] | None:
     if patterns is None:
         return None
@@ -99,7 +132,12 @@ class Executor:
         self.retrievers = {
             source: get_retriever_cls(source)(config) for source in config.executor.source
         }
-        self.reranker = get_reranker_cls(config.executor.reranker)(config)
+        self._reranker = None
+    @property
+    def reranker(self):
+        if self._reranker is None:
+            self._reranker = get_reranker_cls(self.config.executor.reranker)(self.config)
+        return self._reranker
         self.openai_client = OpenAI(api_key=config.llm.api.key, base_url=config.llm.api.base_url)
     def fetch_zotero_corpus(self) -> list[CorpusPaper]:
         logger.info("Fetching zotero corpus")
@@ -172,8 +210,12 @@ class Executor:
         if len(all_papers) < before:
             logger.info(f"Removed {before - len(all_papers)} duplicate papers across sources")
         logger.info(f"Total {len(all_papers)} papers retrieved from all sources")
-        reranked_papers = []
-        if len(all_papers) > 0:
+        topic_order = list(self.config.executor.get('topic_order', []) or [])
+        if topic_order:
+            logger.info(f'Using fixed topic order: {topic_order}')
+            all_papers = order_by_topic(all_papers, topic_order, self.config.executor.max_paper_num)
+            reranked_papers = all_papers
+        elif len(all_papers) > 0:
             logger.info("Reranking papers...")
             reranked_papers = self.reranker.rerank(all_papers, corpus)
             reranked_papers = reranked_papers[:self.config.executor.max_paper_num]
