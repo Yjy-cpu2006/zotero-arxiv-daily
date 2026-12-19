@@ -126,21 +126,20 @@ class JournalRetriever(BaseRetriever):
             return None
         doi = (raw_paper.get("doi") or "").strip()
         authors = [a.strip() for a in (raw_paper.get("authorString") or "").rstrip(".").split(",") if a.strip()]
-        pdf_url = _pick_pdf_url(raw_paper)
-        if pdf_url:
-            url_label = pdf_url
-        elif doi:
-            url_label = f"https://doi.org/{doi}"
+        # url 始终是 DOI 落地页，用于跨来源按 DOI 去重；pdf_url 有开放 PDF 就指向 PDF，否则也指向落地页
+        if doi:
+            landing = f"https://doi.org/{doi}"
         else:
-            url_label = f"https://europepmc.org/article/MED/{raw_paper.get('pmid') or raw_paper.get('id')}"
+            landing = f"https://europepmc.org/article/MED/{raw_paper.get('pmid') or raw_paper.get('id')}"
+        pdf_url = _pick_pdf_url(raw_paper) or landing
         journal = ((raw_paper.get("journalInfo") or {}).get("journal") or {}).get("title") or ""
         return Paper(
             source=self.name,
             title=title,
             authors=authors,
             abstract=abstract,
-            url=url_label,
-            pdf_url=url_label,
+            url=landing,
+            pdf_url=pdf_url,
             full_text=None,
             venue=journal,
         )
