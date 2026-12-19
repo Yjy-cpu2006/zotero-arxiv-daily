@@ -64,10 +64,13 @@ def _pick_pdf_url(raw: dict) -> str | None:
 class JournalRetriever(BaseRetriever):
     def __init__(self, config):
         super().__init__(config)
-        queries = self.retriever_config.get("queries", None)
-        if not queries:
-            raise ValueError("queries must be specified for journal, e.g. ['TITLE_ABS:\"drug delivery\"']")
-        self.queries = list(queries)
+        # 主题块：[{topic: 主题名, queries: [检索式]}]，程序按主题给论文打标签
+        topic_blocks = self.retriever_config.get("topics", None)
+        if not topic_blocks:
+            raise ValueError("topics must be specified for journal, e.g. [{topic: '生物制药', queries: ['TITLE_ABS:\"drug delivery\"']}]")
+        self.topic_blocks = [(str(block.get("topic", "")), list(block.get("queries") or [])) for block in topic_blocks]
+        if not any(queries for _, queries in self.topic_blocks):
+            raise ValueError("topics must contain at least one query")
 
     def _index_window(self) -> tuple[date, date]:
         today = date.today()
@@ -79,41 +82,43 @@ class JournalRetriever(BaseRetriever):
     def _retrieve_raw_papers(self) -> list[dict]:
         today = date.today()
         window_start, window_end = self._index_window()
-        publish_start = today - timedelta(days=PUBLICATION_LOOKBACK_DAYS)
+        publish_from = today - timedelta(days=PUBLICATION_LOOKBACK_DAYS)
         seen_ids: set[str] = set()
         raw_papers: list[dict] = []
-        for query in self.queries:
-            full_query = (
-                f"({query}) AND SRC:med "
-                f"AND FIRST_PDATE:[{publish_start.isoformat()} TO {today.isoformat()}]"
-            )
-            try:
-                response = requests.get(
-                    valid_url(EUROPE_PMC_API),
-                    params={
-                        "query": full_query,
-                        "format": "json",
-                        "pageSize": PAGE_SIZE,
-                        "resultType": "core",
-                    },
-                    headers={"User-Agent": USER_AGENT},
-                    timeout=REQUEST_TIMEOUT,
+        for topic, queries in self.topic_blocks:
+            for query in queries:
+                full_query = (
+                    f"({query}) AND SRC:med "
+                    f"AND FIRST_PDATE:[{publish_from.isoformat()} TO {today.isoformat()}]"
                 )
-                response.raise_for_status()
-                results = response.json().get("resultList", {}).get("result", []) or []
-            except Exception as exc:
-                logger.warning(f"Europe PMC query failed ({query}): {exc}")
-                continue
-            logger.info(f"Journal query '{query}' returned {len(results)} results")
-            for item in results:
-                item_id = str(item.get("id") or item.get("doi") or "")
-                if not item_id or item_id in seen_ids:
+                try:
+                    response = requests.get(
+                        valid_url(EUROPE_PMC_API),
+                        params={
+                            "query": full_query,
+                            "format": "json",
+                            "pageSize": PAGE_SIZE,
+                            "resultType": "core",
+                        },
+                        headers={"User-Agent": USER_AGENT},
+                        timeout=REQUEST_TIMEOUT,
+                    )
+                    response.raise_for_status()
+                    results = response.json().get("resultList", {}).get("result", []) or []
+                except Exception as exc:
+                    logger.warning(f"Europe PMC query failed ({query}): {exc}")
                     continue
-                index_date = (item.get("firstIndexDate") or "")[:10]
-                if not (window_start.isoformat() <= index_date <= window_end.isoformat()):
-                    continue
-                seen_ids.add(item_id)
-                raw_papers.append(item)
+                logger.info(f"Journal query '{query}' returned {len(results)} results")
+                for item in results:
+                    item_id = str(item.get("id") or item.get("doi") or "")
+                    if not item_id or item_id in seen_ids:
+                        continue
+                    index_date = (item.get("firstIndexDate") or "")[:10]
+                    if not (window_start.isoformat() <= index_date <= window_end.isoformat()):
+                        continue
+                    item["_topic"] = topic
+                    seen_ids.add(item_id)
+                    raw_papers.append(item)
         if self.config.executor.debug:
             raw_papers = raw_papers[:10]
         return raw_papers
@@ -142,4 +147,5 @@ class JournalRetriever(BaseRetriever):
             pdf_url=pdf_url,
             full_text=None,
             venue=journal,
+            topic=raw_paper.get("_topic") or None,
         )
