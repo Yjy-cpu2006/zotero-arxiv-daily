@@ -71,15 +71,18 @@ def pick_pdf_url(raw: dict) -> str | None:
 class OpenAlexRetriever(BaseRetriever):
     def __init__(self, config):
         super().__init__(config)
-        queries = self.retriever_config.get("queries", None)
-        if not queries:
-            raise ValueError("queries must be specified for openalex")
+        # 主题块：[{topic: 主题名, queries: [检索式]}]，程序按主题给论文打标签
+        topic_blocks = self.retriever_config.get("topics", None)
+        if not topic_blocks:
+            raise ValueError("topics must be specified for openalex, e.g. [{topic: '生物制药', queries: ['monoclonal antibody']}]")
+        self.topic_blocks = [(str(block.get("topic", "")), list(block.get("queries") or [])) for block in topic_blocks]
+        if not any(queries for _, queries in self.topic_blocks):
+            raise ValueError("topics must contain at least one query")
         self.api_key = os.environ.get("OPENALEX_API_KEY", "")
         if not self.api_key:
             raise ValueError(
                 "OPENALEX_API_KEY is not set. Add it to the workflow env from Secrets."
             )
-        self.queries = list(queries)
 
     def _index_window(self) -> tuple[date, date]:
         today = date.today()
@@ -94,42 +97,44 @@ class OpenAlexRetriever(BaseRetriever):
         publish_from = today - timedelta(days=PUBLICATION_LOOKBACK_DAYS)
         seen_ids: set[str] = set()
         raw_papers: list[dict] = []
-        for query in self.queries:
-            params = {
-                "search": query,
-                # type:article 已排除预印本（OpenAlex 把预印本单独归为 preprint）
-                "filter": f"type:article,from_publication_date:{publish_from.isoformat()}",
-                "sort": "publication_date:desc",
-                "per_page": PER_PAGE,
-                "select": (
-                    "id,doi,title,created_date,publication_date,"
-                    "primary_location,open_access,best_oa_location,"
-                    "abstract_inverted_index,authorships"
-                ),
-                "api_key": self.api_key,
-            }
-            try:
-                response = requests.get(
-                    valid_url(OPENALEX_API),
-                    params=params,
-                    headers={"User-Agent": USER_AGENT},
-                    timeout=REQUEST_TIMEOUT,
-                )
-                response.raise_for_status()
-                results = response.json().get("results", []) or []
-            except Exception as exc:
-                logger.warning(f"OpenAlex query failed ({query}): {exc}")
-                continue
-            logger.info(f"OpenAlex query '{query}' returned {len(results)} results")
-            for item in results:
-                item_id = str(item.get("id") or item.get("doi") or "")
-                if not item_id or item_id in seen_ids:
+        for topic, queries in self.topic_blocks:
+            for query in queries:
+                params = {
+                    "search": query,
+                    # type:article 已排除预印本（OpenAlex 把预印本单独归为 preprint）
+                    "filter": f"type:article,from_publication_date:{publish_from.isoformat()}",
+                    "sort": "publication_date:desc",
+                    "per_page": PER_PAGE,
+                    "select": (
+                        "id,doi,title,created_date,publication_date,"
+                        "primary_location,open_access,best_oa_location,"
+                        "abstract_inverted_index,authorships"
+                    ),
+                    "api_key": self.api_key,
+                }
+                try:
+                    response = requests.get(
+                        valid_url(OPENALEX_API),
+                        params=params,
+                        headers={"User-Agent": USER_AGENT},
+                        timeout=REQUEST_TIMEOUT,
+                    )
+                    response.raise_for_status()
+                    results = response.json().get("results", []) or []
+                except Exception as exc:
+                    logger.warning(f"OpenAlex query failed ({query}): {exc}")
                     continue
-                created = (item.get("created_date") or "")[:10]
-                if not (window_start.isoformat() <= created <= window_end.isoformat()):
-                    continue
-                seen_ids.add(item_id)
-                raw_papers.append(item)
+                logger.info(f"OpenAlex query '{query}' returned {len(results)} results")
+                for item in results:
+                    item_id = str(item.get("id") or item.get("doi") or "")
+                    if not item_id or item_id in seen_ids:
+                        continue
+                    created = (item.get("created_date") or "")[:10]
+                    if not (window_start.isoformat() <= created <= window_end.isoformat()):
+                        continue
+                    item["_topic"] = topic
+                    seen_ids.add(item_id)
+                    raw_papers.append(item)
         if self.config.executor.debug:
             raw_papers = raw_papers[:10]
         return raw_papers
@@ -159,4 +164,5 @@ class OpenAlexRetriever(BaseRetriever):
             pdf_url=pdf_url,
             full_text=None,
             venue=venue,
+            topic=raw_paper.get("_topic") or None,
         )
