@@ -52,7 +52,7 @@ def get_empty_html():
   """
   return block_template
 
-def get_block_html(title:str, authors:str, rate:str, tldr:str, pdf_url:str, affiliations:str=None):
+def get_block_html(title:str, authors:str, rate:str, tldr:str, pdf_url:str, affiliations:str=None, venue:str=None, source:str=None, pdf_label:str='PDF'):
     block_template = """
     <table border="0" cellpadding="0" cellspacing="0" width="100%" style="font-family: Arial, sans-serif; border: 1px solid #ddd; border-radius: 8px; padding: 16px; background-color: #f9f9f9;">
     <tr>
@@ -68,6 +68,11 @@ def get_block_html(title:str, authors:str, rate:str, tldr:str, pdf_url:str, affi
         </td>
     </tr>
     <tr>
+        <td style="font-size: 14px; color: #666; padding: 4px 0;">
+            <strong>Journal:</strong> {venue} &nbsp;|&nbsp; <strong>Source:</strong> {source}
+        </td>
+    </tr>
+    <tr>
         <td style="font-size: 14px; color: #333; padding: 8px 0;">
             <strong>Relevance:</strong> {rate}
         </td>
@@ -80,12 +85,12 @@ def get_block_html(title:str, authors:str, rate:str, tldr:str, pdf_url:str, affi
 
     <tr>
         <td style="padding: 8px 0;">
-            <a href="{pdf_url}" style="display: inline-block; text-decoration: none; font-size: 14px; font-weight: bold; color: #fff; background-color: #d9534f; padding: 8px 16px; border-radius: 4px;">PDF</a>
+            <a href="{pdf_url}" style="display: inline-block; text-decoration: none; font-size: 14px; font-weight: bold; color: #fff; background-color: #d9534f; padding: 8px 16px; border-radius: 4px;">{pdf_label}</a>
         </td>
     </tr>
 </table>
 """
-    return block_template.format(title=title, authors=authors,rate=rate, tldr=tldr, pdf_url=pdf_url, affiliations=affiliations)
+    return block_template.format(title=title, authors=authors,rate=rate, tldr=tldr, pdf_url=pdf_url, affiliations=affiliations, venue=venue or '-', source=source or '-', pdf_label=pdf_label)
 
 def get_stars(score:float):
     full_star = '<span class="full-star">⭐</span>'
@@ -125,7 +130,9 @@ def render_email(papers:list[Paper]) -> str:
                 affiliations += ', ...'
         else:
             affiliations = 'Unknown Affiliation'
-        parts.append(get_block_html(p.title, authors, rate, p.tldr, p.pdf_url, affiliations))
+        # 指向 DOI 页面的链接没有可直接下载的 PDF，按钮文字如实说明
+        pdf_label = 'PDF' if p.pdf_url and not p.pdf_url.startswith('https://doi.org/') else '论文页面（无开放获取 PDF）'
+        parts.append(get_block_html(p.title, authors, rate, p.tldr, p.pdf_url, affiliations, venue=p.venue, source=p.source, pdf_label=pdf_label))
 
     content = '<br>' + '</br><br>'.join(parts) + '</br>'
     return framework.replace('__CONTENT__', content)
