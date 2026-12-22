@@ -125,6 +125,33 @@ def normalize_path_patterns(patterns: list[str] | ListConfig | None, config_key:
     return list(patterns)
 
 
+def assign_topics(papers: list[Paper], keyword_map) -> list[Paper]:
+    """给没有主题标签的论文（预印本等）按关键词打标签。
+
+    期刊来源自己带主题；预印本没有，若不补，主题配额就只剩期刊论文，
+    六个方向里往往只有一两个能分到名额。关键词取标题+摘要，先匹配者优先。
+    """
+    rules = [
+        (str(topic), [str(k).lower() for k in (keys or []) if str(k).strip()])
+        for topic, keys in (keyword_map or {}).items()
+    ]
+    if not rules:
+        return papers
+    tagged = 0
+    for paper in papers:
+        if getattr(paper, "topic", None):
+            continue
+        text = f"{paper.title or ''} {paper.abstract or ''}".lower()
+        for topic, keywords in rules:
+            if any(keyword in text for keyword in keywords):
+                paper.topic = topic
+                tagged += 1
+                break
+    if tagged:
+        logger.info(f"Assigned topics to {tagged} untagged papers by keywords")
+    return papers
+
+
 class Executor:
     def __init__(self, config:DictConfig):
         self.config = config
@@ -259,6 +286,7 @@ class Executor:
         all_papers = dedupe_papers(all_papers)
         if len(all_papers) < before:
             logger.info(f"Removed {before - len(all_papers)} duplicate papers across sources")
+        all_papers = assign_topics(all_papers, self.config.executor.get('topic_keywords', {}) or {})
         logger.info(f"Total {len(all_papers)} papers retrieved; per source: {source_counts}")
         if not all_papers and not self.config.executor.send_empty:
             logger.info("No new papers found. No email will be sent.")
