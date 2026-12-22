@@ -12,6 +12,7 @@ from .utils import send_email
 from openai import OpenAI
 from tqdm import tqdm
 from .protocol import Paper
+from .retriever._state import mark_pushed
 import re
 
 
@@ -191,18 +192,66 @@ class Executor:
         return corpus
 
     
+    def _rank(self, papers: list[Paper], corpus: list[CorpusPaper]) -> list[Paper]:
+        """按与 Zotero 库的相似度打分并降序返回。
+
+        排序器（要下载嵌入模型）不可用时退回原顺序，绝不让它拖垮整次运行。
+        """
+        if not papers:
+            return []
+        try:
+            ranked = self.reranker.rerank(list(papers), corpus)
+            logger.info("Reranked papers by library similarity")
+            return ranked
+        except Exception as exc:
+            logger.warning(f"Reranker unavailable, keeping source order: {exc}")
+            return list(papers)
+
+    def _select(self, papers: list[Paper], topic_order: list[str]) -> list[Paper]:
+        """先按主题配额各取 N 篇（保证六个方向都有），再按相似度补齐。
+
+        没有主题标签的来源（预印本）排在主题之后补齐剩余名额；
+        主题内、补齐段内部都保持传入顺序（即相似度降序）。
+        """
+        limit = int(self.config.executor.max_paper_num)
+        if not topic_order:
+            return papers[:limit]
+        per_topic = max(1, limit // max(1, len(topic_order)))
+        by_topic: dict[str, list[Paper]] = {t: [] for t in topic_order}
+        others: list[Paper] = []
+        for paper in papers:
+            bucket = by_topic.get(getattr(paper, "topic", None) or "")
+            if bucket is None:
+                others.append(paper)
+            else:
+                bucket.append(paper)
+        selected: list[Paper] = []
+        for topic in topic_order:
+            selected.extend(by_topic[topic][:per_topic])
+        selected.extend(others)
+        for topic in topic_order:
+            selected.extend(by_topic[topic][per_topic:])
+        return selected[:limit]
+
     def run(self):
         corpus = self.fetch_zotero_corpus()
         corpus = self.filter_corpus(corpus)
         if len(corpus) == 0:
             logger.error(f"No zotero papers found. Please check your zotero settings:\n{self.config.zotero}")
             return
-        all_papers = []
+        all_papers: list[Paper] = []
+        source_counts: dict[str, int] = {}
         for source, retriever in self.retrievers.items():
             logger.info(f"Retrieving {source} papers...")
-            papers = retriever.retrieve_papers()
-            if len(papers) == 0:
-                logger.info(f"No {source} papers found")
+            try:
+                papers = retriever.retrieve_papers()
+            except Exception as exc:
+                # 单个来源崩溃不再拖垮整次运行，其他来源照常出邮件
+                logger.error(f"Retriever {source} failed and was skipped: {exc}")
+                papers = []
+            source_counts[source] = len(papers)
+            if not papers:
+                logger.warning(f"No {source} papers found this run")
                 continue
             logger.info(f"Retrieved {len(papers)} {source} papers")
             all_papers.extend(papers)
@@ -210,30 +259,35 @@ class Executor:
         all_papers = dedupe_papers(all_papers)
         if len(all_papers) < before:
             logger.info(f"Removed {before - len(all_papers)} duplicate papers across sources")
-        logger.info(f"Total {len(all_papers)} papers retrieved from all sources")
-        reranked_papers = []
+        logger.info(f"Total {len(all_papers)} papers retrieved; per source: {source_counts}")
+        if not all_papers and not self.config.executor.send_empty:
+            logger.info("No new papers found. No email will be sent.")
+            return
+        ranked_papers = self._rank(all_papers, corpus)
         topic_order = list(self.config.executor.get('topic_order', []) or [])
         if not topic_order:
             # 没写 topic_order 时，主题顺序自动沿用 journal 主题的书写顺序，不用维护两处
             topic_order = [str(b.get('topic', ''))
-                        for b in self.config.source.get('journal', {}).get('topics', [])
-                        if str(b.get('topic', ''))]
+                           for b in self.config.source.get('journal', {}).get('topics', [])
+                           if str(b.get('topic', ''))]
         if topic_order:
             logger.info(f'Using fixed topic order: {topic_order}')
-            all_papers = order_by_topic(all_papers, topic_order, self.config.executor.max_paper_num)
-            reranked_papers = all_papers
-        elif len(all_papers) > 0:
-            logger.info("Reranking papers...")
-            reranked_papers = self.reranker.rerank(all_papers, corpus)
-            reranked_papers = reranked_papers[:self.config.executor.max_paper_num]
-            logger.info("Generating TLDR and affiliations...")
-            for p in tqdm(reranked_papers):
-                p.generate_tldr(self.openai_client, self.config.llm)
-                p.generate_affiliations(self.openai_client, self.config.llm)
-        elif not self.config.executor.send_empty:
-            logger.info("No new papers found. No email will be sent.")
-            return
+        selected = self._select(ranked_papers, topic_order)
+        logger.info(f"Selected {len(selected)} papers for the email")
+        logger.info(
+            "Selected papers (topic:score): "
+            + ", ".join(
+                f"{(getattr(p, 'topic', None) or '-')}:{p.score:.1f}" if p.score is not None else f"{(getattr(p, 'topic', None) or '-')}:-"
+                for p in selected
+            )
+        )
+        logger.info("Generating TLDR and affiliations...")
+        for p in tqdm(selected):
+            p.generate_tldr(self.openai_client, self.config.llm)
+            p.generate_affiliations(self.openai_client, self.config.llm)
+        # 发信之后再记已推送编号：只标记真正进入邮件的论文，落选的论文明天还有机会
+        mark_pushed(selected)
         logger.info("Sending email...")
-        email_content = render_email(reranked_papers)
+        email_content = render_email(selected, source_counts=source_counts)
         send_email(self.config, email_content)
         logger.info("Email sent successfully")
