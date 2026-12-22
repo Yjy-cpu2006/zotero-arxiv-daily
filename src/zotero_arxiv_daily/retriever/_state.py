@@ -7,6 +7,7 @@
 清单是纯文本，一行一条：`编号<TAB>记录日期`，只保留最近 14 天，避免无限增长。
 """
 import os
+import re
 from datetime import date, timedelta
 from pathlib import Path
 
