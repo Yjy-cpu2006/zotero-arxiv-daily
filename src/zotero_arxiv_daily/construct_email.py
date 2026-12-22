@@ -109,30 +109,76 @@ def get_stars(score:float):
         return '<div class="star-wrapper">'+full_star * full_star_num + half_star * half_star_num + '</div>'
 
 
-def render_email(papers:list[Paper]) -> str:
-    parts = []
-    if len(papers) == 0 :
-        return framework.replace('__CONTENT__', get_empty_html())
-    
+SOURCE_LABELS = {
+    "journal": "Europe PMC 期刊",
+    "openalex": "OpenAlex 期刊",
+    "biorxiv": "bioRxiv",
+    "medrxiv": "medRxiv",
+    "chemrxiv": "chemRxiv",
+    "arxiv": "arXiv",
+}
+SOURCE_ORDER = ["journal", "openalex", "biorxiv", "medrxiv", "chemrxiv", "arxiv"]
+
+
+def get_header_html(source_counts: dict[str, int] | None, date_label: str) -> str:
+    """邮件顶部一行：日期 + 各来源抓到多少篇；为 0 的来源显式点名，避免静默失效看不出来。"""
+    if not source_counts:
+        return ""
+    counts = " · ".join(
+        f"{SOURCE_LABELS.get(name, name)} {source_counts.get(name, 0)}"
+        for name in SOURCE_ORDER
+        if name in source_counts
+    )
+    empty = [
+        SOURCE_LABELS.get(name, name)
+        for name in SOURCE_ORDER
+        if name in source_counts and not source_counts.get(name)
+    ]
+    note = ""
+    if empty:
+        note = (
+            '<br><span style="color:#b45309">本次无新论文：'
+            + "、".join(empty)
+            + "（可能是平台当天没有更新，或任务在整点运行遇到发布间隙）</span>"
+        )
+    return (
+        '<div style="font-family:Arial,sans-serif;font-size:14px;color:#333;padding:4px 0 16px">'
+        f"<b>{date_label}</b> ｜ {counts}{note}</div>"
+    )
+
+
+def render_email(papers: list[Paper], source_counts: dict[str, int] | None = None) -> str:
+    from datetime import datetime, timezone, timedelta
+
+    date_label = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
+    parts = [get_header_html(source_counts, date_label)]
+    if len(papers) == 0:
+        return framework.replace("__CONTENT__", "".join(parts) + get_empty_html())
+
     for p in papers:
-        #rate = get_stars(p.score)
-        rate = round(p.score, 1) if p.score is not None else 'Unknown'
+        # rate = get_stars(p.score)
+        rate = round(p.score, 1) if p.score is not None else "Unknown"
         author_list = [a for a in p.authors]
         num_authors = len(author_list)
         if num_authors <= 5:
-            authors = ', '.join(author_list)
+            authors = ", ".join(author_list)
         else:
-            authors = ', '.join(author_list[:3] + ['...'] + author_list[-2:])
+            authors = ", ".join(author_list[:3] + ["..."] + author_list[-2:])
         if p.affiliations is not None:
             affiliations = p.affiliations[:5]
-            affiliations = ', '.join(affiliations)
+            affiliations = ", ".join(affiliations)
             if len(p.affiliations) > 5:
-                affiliations += ', ...'
+                affiliations += ", ..."
         else:
-            affiliations = 'Unknown Affiliation'
+            affiliations = "Unknown Affiliation"
         # 指向 DOI 页面的链接没有可直接下载的 PDF，按钮文字如实说明
-        pdf_label = 'PDF' if p.pdf_url and not p.pdf_url.startswith('https://doi.org/') else '论文页面（无开放获取 PDF）'
-        parts.append(get_block_html(p.title, authors, rate, p.tldr, p.pdf_url, affiliations, venue=p.venue, source=p.source, pdf_label=pdf_label))
+        pdf_label = "PDF" if p.pdf_url and not p.pdf_url.startswith("https://doi.org/") else "论文页面（无开放获取 PDF）"
+        parts.append(
+            get_block_html(
+                p.title, authors, rate, p.tldr, p.pdf_url, affiliations,
+                venue=p.venue, source=p.source, pdf_label=pdf_label,
+            )
+        )
 
-    content = '<br>' + '</br><br>'.join(parts) + '</br>'
-    return framework.replace('__CONTENT__', content)
+    content = "".join(parts)
+    return framework.replace("__CONTENT__", content)
