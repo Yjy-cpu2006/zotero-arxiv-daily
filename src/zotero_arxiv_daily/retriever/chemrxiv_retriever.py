@@ -8,6 +8,7 @@ import requests
 from loguru import logger
 
 from .base import BaseRetriever, register_retriever
+from ._state import load_seen, keys_for
 from ..protocol import Paper
 
 
@@ -110,6 +111,19 @@ class ChemrxivRetriever(BaseRetriever):
 
         if len(collection) == 0:
             logger.warning(f"No chemRxiv paper found in the last {self.lookback_hours} hours.")
+        sent = load_seen()
+        fresh = []
+        for item in collection:
+            doi = item.get("DOI")
+            title = item.get("title")
+            if isinstance(title, list):
+                title = " ".join(str(t) for t in title)
+            if any(key in sent for key in keys_for(doi, title)):
+                continue
+            fresh.append(item)
+        if len(fresh) < len(collection):
+            logger.info(f"Skipped {len(collection) - len(fresh)} chemRxiv papers already sent")
+        collection = fresh
         if self.config.executor.debug:
             collection = collection[:10]
         return collection
