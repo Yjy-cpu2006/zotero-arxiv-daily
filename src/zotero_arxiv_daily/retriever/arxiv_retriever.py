@@ -5,7 +5,7 @@ from arxiv import Result as ArxivResult
 from ..protocol import Paper
 from ..utils import extract_markdown_from_pdf, extract_tex_code_from_tar
 import calendar
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import multiprocessing
 import os
 from queue import Empty
@@ -263,8 +263,8 @@ class ArxivRetriever(BaseRetriever):
             if i.get("arxiv_announce_type", "new") in allowed_announce_types
         ]
         if not target_entries:
-            logger.warning("arXiv RSS returned no new announcements this run")
-            return []
+            logger.warning("arXiv RSS returned no new announcements; falling back to the arXiv API")
+            return self._retrieve_via_api()
 
         sent = load_seen()
         seen_paper_ids = set()
@@ -283,6 +283,33 @@ class ArxivRetriever(BaseRetriever):
         if self.config.executor.debug:
             raw_papers = raw_papers[:10]
         return raw_papers
+
+    def _retrieve_via_api(self) -> list[ArxivResult]:
+        """RSS 为空时的兜底：用 arXiv 官方 API 按提交时间取最近几天的论文。
+
+        定时任务在整点附近运行时，RSS 可能正好处于两批公告之间（或公告类型全是 replace），
+        只依赖 RSS 会静默丢来源；API 按 submittedDate 取不受公告批次影响。
+        """
+        query = " OR ".join(f"cat:{c}" for c in self.config.source.arxiv.category)
+        client = arxiv.Client(page_size=100, delay_seconds=3, num_retries=3)
+        search = arxiv.Search(
+            query=query,
+            max_results=300,
+            sort_by=arxiv.SortCriterion.SubmittedDate,
+        )
+        cutoff = datetime.now(timezone.utc) - timedelta(days=3)
+        sent = load_seen()
+        results = []
+        for result in client.results(search):
+            if result.published < cutoff:
+                break
+            if any(k in sent for k in keys_for(None, result.title, result.get_short_id())):
+                continue
+            results.append(result)
+        if self.config.executor.debug:
+            results = results[:10]
+        logger.info(f"arXiv API fallback returned {len(results)} papers")
+        return results
 
     def convert_to_paper(self, raw_paper: ArxivResult) -> Paper:
         title = raw_paper.title
