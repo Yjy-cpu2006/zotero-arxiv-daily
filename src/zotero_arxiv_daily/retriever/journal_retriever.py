@@ -144,7 +144,7 @@ class JournalRetriever(BaseRetriever):
                     cursor = next_cursor
         if skipped:
             logger.info(f"Skipped {skipped} already-sent journal papers")
-        mark_seen(fresh_ids)
+        pass  # 只在这里过滤；是否已推送由 executor 发信后统一标记
         if self.config.executor.debug:
             raw_papers = raw_papers[:10]
         return raw_papers
