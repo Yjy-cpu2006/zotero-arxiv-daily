@@ -54,3 +54,40 @@ def mark_seen(ids) -> None:
     except OSError as exc:
         # 缓存目录不可写时不影响本次运行，只是下次会重复推送
         logger.warning(f"Failed to persist seen ids to {STATE_FILE}: {exc}")
+
+
+# ---- 2026-12-22 追加：统一的论文标识、以及「只标记真正推送过的论文」 ----
+DOI_KEY_PATTERN = re.compile(r"10\.\d{4,9}/\S+")
+_TITLE_NON_ALNUM = re.compile(r"[^a-z0-9]+")
+
+
+def keys_for(doi: str | None = None, title: str | None = None, extra: str | None = None) -> list[str]:
+    """一篇论文的标识集合：DOI、规范化标题、（可选）平台编号。
+
+    各来源能拿到的字段不同，用「任一命中即视为同一篇」，避免不同平台写法差异导致漏去重。
+    """
+    keys: list[str] = []
+    d = (doi or "").strip().lower()
+    d = d.removeprefix("https://doi.org/").removeprefix("http://doi.org/")
+    if d:
+        keys.append("doi:" + d)
+    t = _TITLE_NON_ALNUM.sub(" ", (title or "").lower()).strip()
+    if t:
+        keys.append("title:" + t)
+    if extra:
+        keys.append("id:" + str(extra))
+    return keys
+
+
+def doi_of(url: str | None) -> str | None:
+    match = DOI_KEY_PATTERN.search(url or "")
+    return match.group(0).rstrip(".") if match else None
+
+
+def mark_pushed(papers) -> None:
+    """记录本次真正进入邮件的论文，避免明天重复推送。"""
+    keys: list[str] = []
+    for paper in papers:
+        doi = doi_of(getattr(paper, "url", None)) or doi_of(getattr(paper, "pdf_url", None))
+        keys.extend(keys_for(doi, getattr(paper, "title", None)))
+    mark_seen(keys)
