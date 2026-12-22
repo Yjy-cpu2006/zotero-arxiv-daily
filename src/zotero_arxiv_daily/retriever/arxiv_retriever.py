@@ -1,4 +1,5 @@
 from .base import BaseRetriever, register_retriever
+from ._state import load_seen, keys_for
 import arxiv
 from arxiv import Result as ArxivResult
 from ..protocol import Paper
@@ -261,20 +262,26 @@ class ArxivRetriever(BaseRetriever):
             i for i in feed.entries
             if i.get("arxiv_announce_type", "new") in allowed_announce_types
         ]
-        if self.config.executor.debug:
-            target_entries = target_entries[:10]
+        if not target_entries:
+            logger.warning("arXiv RSS returned no new announcements this run")
+            return []
 
+        sent = load_seen()
         seen_paper_ids = set()
         raw_papers = []
         for entry in target_entries:
             raw_id = getattr(entry, "id", "") or ""
             paper_id = raw_id.removeprefix("oai:arXiv.org:")
+            title = getattr(entry, "title", "") or ""
             if paper_id and paper_id in seen_paper_ids:
+                continue
+            if any(key in sent for key in keys_for(None, title, paper_id or None)):
                 continue
             if paper_id:
                 seen_paper_ids.add(paper_id)
             raw_papers.append(_entry_to_arxiv_result(entry))
-
+        if self.config.executor.debug:
+            raw_papers = raw_papers[:10]
         return raw_papers
 
     def convert_to_paper(self, raw_paper: ArxivResult) -> Paper:
