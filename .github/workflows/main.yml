@@ -1,5 +1,5 @@
 name: Send emails daily
-on:
+on:  # 触发 push
   workflow_dispatch:
   schedule:
     - cron: '0 22 * * *'
