@@ -5,7 +5,8 @@ from .utils import glob_match
 from .retriever import get_retriever_cls
 from .protocol import CorpusPaper
 import random
-from datetime import datetime
+import time
+from datetime import datetime, timedelta
 from .reranker import get_reranker_cls
 from .construct_email import render_email
 from .utils import send_email
@@ -260,6 +261,34 @@ class Executor:
             selected.extend(by_topic[topic][per_topic:])
         return selected[:limit]
 
+    def _weight_topics_by_recent_corpus(self, topic_order: list[str], corpus: list[CorpusPaper]) -> list[str]:
+        """按最近 30 天新加入 Zotero 的文献，重排主题顺序。
+
+        只用已取回的语料，不额外请求 Zotero。默认关闭（`executor.dynamic_topic_weight`），
+        因为固定顺序能保证六个方向都有名额，动态排序会让近期热点挤占其他方向。
+        """
+        keywords = self.config.executor.get("topic_keywords", {}) or {}
+        if not keywords:
+            return topic_order
+        cutoff = datetime.utcnow() - timedelta(days=30)
+        counts = {topic: 0 for topic in topic_order}
+        for paper in corpus:
+            if paper.added_date < cutoff:
+                continue
+            text = f"{paper.title} {paper.abstract}".lower()
+            for topic, kws in keywords.items():
+                if topic in counts and any(str(k).lower() in text for k in (kws or [])):
+                    counts[topic] += 1
+                    break
+        if not any(counts.values()):
+            return topic_order
+        reordered = sorted(topic_order, key=lambda t: counts[t], reverse=True)
+        logger.info(
+            "Dynamic topic order by recent library additions: "
+            + ", ".join(f"{t}:{counts[t]}" for t in reordered)
+        )
+        return reordered
+
     def run(self):
         corpus = self.fetch_zotero_corpus()
         corpus = self.filter_corpus(corpus)
@@ -298,6 +327,8 @@ class Executor:
             topic_order = [str(b.get('topic', ''))
                            for b in self.config.source.get('journal', {}).get('topics', [])
                            if str(b.get('topic', ''))]
+        if topic_order and bool(self.config.executor.get('dynamic_topic_weight', False)):
+            topic_order = self._weight_topics_by_recent_corpus(topic_order, corpus)
         if topic_order:
             logger.info(f'Using fixed topic order: {topic_order}')
         selected = self._select(ranked_papers, topic_order)
@@ -310,9 +341,21 @@ class Executor:
             )
         )
         logger.info("Generating TLDR and affiliations...")
+        # 时间预算：无上限时，限流会把一次运行拖成一两个小时；到点后剩余论文保留英文原文摘要
+        budget = int(self.config.executor.get("tldr_time_budget_seconds", 900))
+        deadline = time.monotonic() + budget
+        skipped = 0
         for p in tqdm(selected):
+            if time.monotonic() > deadline:
+                skipped += 1
+                p.tldr = p.tldr or p.abstract
+                continue
             p.generate_tldr(self.openai_client, self.config.llm)
             p.generate_affiliations(self.openai_client, self.config.llm)
+        if skipped:
+            logger.warning(
+                f"TLDR time budget ({budget}s) exhausted; {skipped} papers kept their English abstract"
+            )
         # 发信之后再记已推送编号：只标记真正进入邮件的论文，落选的论文明天还有机会
         mark_pushed(selected)
         logger.info("Sending email...")
