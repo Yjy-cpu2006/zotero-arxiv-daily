@@ -2,6 +2,8 @@ from .protocol import Paper
 import math
 
 
+from urllib.parse import quote
+
 framework = """
 <!DOCTYPE HTML>
 <html>
@@ -52,7 +54,7 @@ def get_empty_html():
   """
   return block_template
 
-def get_block_html(title:str, authors:str, rate:str, tldr:str, pdf_url:str, affiliations:str=None, venue:str=None, source:str=None, pdf_label:str='PDF'):
+def get_block_html(title:str, authors:str, rate:str, tldr:str, pdf_url:str, affiliations:str=None, venue:str=None, source:str=None, pdf_label:str='PDF', save_url:str=None):
     block_template = """
     <table border="0" cellpadding="0" cellspacing="0" width="100%" style="font-family: Arial, sans-serif; border: 1px solid #ddd; border-radius: 8px; padding: 16px; background-color: #f9f9f9;">
     <tr>
@@ -85,12 +87,22 @@ def get_block_html(title:str, authors:str, rate:str, tldr:str, pdf_url:str, affi
 
     <tr>
         <td style="padding: 8px 0;">
-            <a href="{pdf_url}" style="display: inline-block; text-decoration: none; font-size: 14px; font-weight: bold; color: #fff; background-color: #d9534f; padding: 8px 16px; border-radius: 4px;">{pdf_label}</a>
+            <a href="{pdf_url}" style="display: inline-block; text-decoration: none; font-size: 14px; font-weight: bold; color: #fff; background-color: #d9534f; padding: 8px 16px; border-radius: 4px;">{pdf_label}</a>{save_button}
         </td>
     </tr>
 </table>
 """
-    return block_template.format(title=title, authors=authors,rate=rate, tldr=tldr, pdf_url=pdf_url, affiliations=affiliations, venue=venue or '-', source=source or '-', pdf_label=pdf_label)
+    save_button = ""
+    if save_url:
+        # zotero.org/save 是官方「保存到 Zotero」入口，浏览器装了 Connector 即一键入库，
+        # 没装时会引导安装，比 zotero:// 自定义协议在各种邮件客户端里更可靠。
+        save_button = (
+            '<a href="https://www.zotero.org/save?url=' + quote(save_url, safe="") + '" '
+            'style="display: inline-block; text-decoration: none; font-size: 14px; '
+            'font-weight: bold; color: #fff; background-color: #2f6f9f; padding: 8px 16px; '
+            'border-radius: 4px; margin-left: 8px;">存入 Zotero</a>'
+        )
+    return block_template.format(title=title, authors=authors,rate=rate, tldr=tldr, pdf_url=pdf_url, affiliations=affiliations, venue=venue or '-', source=source or '-', pdf_label=pdf_label, save_button=save_button)
 
 def get_stars(score:float):
     full_star = '<span class="full-star">⭐</span>'
@@ -107,44 +119,6 @@ def get_stars(score:float):
         full_star_num = int(star_num/2)
         half_star_num = star_num - full_star_num * 2
         return '<div class="star-wrapper">'+full_star * full_star_num + half_star * half_star_num + '</div>'
-
-
-SOURCE_LABELS = {
-    "journal": "Europe PMC 期刊",
-    "openalex": "OpenAlex 期刊",
-    "biorxiv": "bioRxiv",
-    "medrxiv": "medRxiv",
-    "chemrxiv": "chemRxiv",
-    "arxiv": "arXiv",
-}
-SOURCE_ORDER = ["journal", "openalex", "biorxiv", "medrxiv", "chemrxiv", "arxiv"]
-
-
-def get_header_html(source_counts: dict[str, int] | None, date_label: str) -> str:
-    """邮件顶部一行：日期 + 各来源抓到多少篇；为 0 的来源显式点名，避免静默失效看不出来。"""
-    if not source_counts:
-        return ""
-    counts = " · ".join(
-        f"{SOURCE_LABELS.get(name, name)} {source_counts.get(name, 0)}"
-        for name in SOURCE_ORDER
-        if name in source_counts
-    )
-    empty = [
-        SOURCE_LABELS.get(name, name)
-        for name in SOURCE_ORDER
-        if name in source_counts and not source_counts.get(name)
-    ]
-    note = ""
-    if empty:
-        note = (
-            '<br><span style="color:#b45309">本次无新论文：'
-            + "、".join(empty)
-            + "（可能是平台当天没有更新，或任务在整点运行遇到发布间隙）</span>"
-        )
-    return (
-        '<div style="font-family:Arial,sans-serif;font-size:14px;color:#333;padding:4px 0 16px">'
-        f"<b>{date_label}</b> ｜ {counts}{note}</div>"
-    )
 
 
 SOURCE_LABELS = {
@@ -216,6 +190,7 @@ def _render_card(p: Paper) -> str:
     return get_block_html(
         p.title, authors, rate, p.tldr, p.pdf_url, affiliations,
         venue=p.venue, source=p.source, pdf_label=pdf_label,
+        save_url=p.url or p.pdf_url,
     )
 
 
