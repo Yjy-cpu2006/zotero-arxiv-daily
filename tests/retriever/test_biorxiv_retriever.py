@@ -13,9 +13,9 @@ def test_biorxiv_retrieve(config, mock_biorxiv_api, monkeypatch):
         config.source.biorxiv = {"category": ["bioinformatics"]}
     retriever = BiorxivRetriever(config)
     papers = retriever.retrieve_papers()
-    # Only latest date + matching category
-    assert len(papers) == 1
-    assert papers[0].title == "A biorxiv paper"
+    # 5-day window + matching category；模拟响应不校验 URL 里的日期区间，
+    # 所以两条同分类的模拟记录都会通过
+    assert [p.title for p in papers] == ["A biorxiv paper", "Old biorxiv paper"]
 
 
 def test_biorxiv_empty_response(config, monkeypatch):
