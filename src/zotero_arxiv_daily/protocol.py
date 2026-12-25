@@ -9,10 +9,11 @@ from loguru import logger
 import json
 RawPaperItem = TypeVar('RawPaperItem')
 
-# 限流/网络类错误的重试参数：最多尝试 6 次，间隔从 15s 起线性递增（最坏共等待 225s）。
-# 服务商通道偶发 429，而调用方对失败一律兜底为原文摘要，不重试会让该论文静默丢失中文摘要。
-_LLM_MAX_ATTEMPTS = 6
-_LLM_RETRY_BASE_WAIT = 15
+# 限流/网络类错误的重试参数：最多 4 次尝试，间隔 5s、15s、45s（单个请求最坏等 65s）。
+# 服务商通道偶发 429，调用方对失败会兜底成原文摘要，所以值得重试；
+# 但间隔不能太长：18 篇 × 2 次调用，若每次都等 225s，一次运行会被拖到一个多小时。
+_LLM_MAX_ATTEMPTS = 4
+_LLM_RETRY_WAITS = (5, 15, 45)
 
 
 def _request_llm_once(openai_client: OpenAI, llm_params: dict, messages: list[dict]) -> str:
@@ -52,7 +53,7 @@ def _request_llm(openai_client: OpenAI, llm_params: dict, messages: list[dict]) 
                 raise
             if attempt == _LLM_MAX_ATTEMPTS:
                 raise
-            wait = _LLM_RETRY_BASE_WAIT * attempt
+            wait = _LLM_RETRY_WAITS[min(attempt - 1, len(_LLM_RETRY_WAITS) - 1)]
             logger.warning(
                 f"LLM request hit {type(e).__name__} "
                 f"(attempt {attempt}/{_LLM_MAX_ATTEMPTS}), retrying in {wait}s"
