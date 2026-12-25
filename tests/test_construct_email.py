@@ -76,3 +76,11 @@ def test_get_block_html_contains_all_fields():
 def test_get_empty_html():
     html = get_empty_html()
     assert "No Papers Today" in html
+
+
+def test_render_email_has_zotero_save_link():
+    # AC-28：每篇论文应带「存入 Zotero」入口，参数为论文落地页（urlencode 后）
+    paper = make_sample_paper(score=7.0, tldr="ok")
+    html = render_email([paper])
+    assert "存入 Zotero" in html
+    assert "https://www.zotero.org/save?url=https%3A%2F%2Farxiv.org%2Fabs%2F2026.00001" in html
