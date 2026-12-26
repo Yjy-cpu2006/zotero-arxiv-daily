@@ -125,3 +125,29 @@ def test_get_retriever_cls_unknown():
     import pytest
     with pytest.raises(ValueError, match="not found"):
         get_retriever_cls("nonexistent_retriever_xyz")
+
+
+def test_convert_delay_configurable(monkeypatch):
+    # AC-36：来源可配 convert_delay，0 表示不逐篇 sleep；默认仍为 1 秒
+    from omegaconf import OmegaConf
+
+    from zotero_arxiv_daily.retriever import base as base_mod
+
+    sleeps = []
+    monkeypatch.setattr(base_mod, "sleep", lambda seconds: sleeps.append(seconds))
+
+    class _Stub(BaseRetriever):
+        name = "stub_delay"
+
+        def _retrieve_raw_papers(self):
+            return [{"title": "a"}, {"title": "b"}]
+
+        def convert_to_paper(self, raw):
+            return Paper(source=self.name, title=raw["title"], authors=[], abstract="x", url="u")
+
+    papers = _Stub(OmegaConf.create({"source": {"stub_delay": {"convert_delay": 0}}})).retrieve_papers()
+    assert len(papers) == 2
+    assert sleeps == []
+
+    _Stub(OmegaConf.create({"source": {"stub_delay": {}}})).retrieve_papers()
+    assert sleeps == [1.0, 1.0]
