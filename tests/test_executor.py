@@ -360,3 +360,28 @@ def test_model_rotation_does_not_switch_on_other_errors():
     with pytest.raises(RuntimeError):
         client.chat.completions.create(messages=[])
     assert seen == ["primary"]
+
+
+def test_fetch_sources_runs_in_parallel_and_isolates_failures(config):
+    # AC-34：来源并发抓取；单来源异常只影响自己
+    import time as _time
+
+    ex = Executor(config)
+
+    class _Slow:
+        def retrieve_papers(self):
+            _time.sleep(0.5)
+            return ["paper-a"]
+
+    class _Boom:
+        def retrieve_papers(self):
+            raise RuntimeError("boom")
+
+    ex.retrievers = {"slow": _Slow(), "boom": _Boom()}
+    started = _time.monotonic()
+    papers, counts = ex._fetch_sources()
+    elapsed = _time.monotonic() - started
+
+    assert counts == {"slow": 1, "boom": 0}
+    assert papers == ["paper-a"]
+    assert elapsed < 0.8, elapsed
