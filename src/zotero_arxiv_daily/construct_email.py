@@ -169,6 +169,20 @@ def get_topic_header_html(topic: str, count: int) -> str:
     )
 
 
+def get_tldr_warning_html(stats: dict) -> str:
+    """摘要整批降级时的头部警示：不打扰正常日子，模型坏了要让用户当场看见。"""
+    degraded = stats.get("degraded", 0)
+    total = stats.get("total", 0)
+    return (
+        '<div style="font-family:Arial,sans-serif;font-size:14px;color:#7c2d12;'
+        'background:#fef3c7;border:1px solid #f59e0b;border-radius:6px;'
+        'padding:10px 12px;margin:0 0 16px">'
+        f"<b>摘要生成异常：{degraded}/{total} 篇未能生成中文摘要</b>，已回退为英文原文摘要。"
+        "多为模型接口限流或额度异常；连续出现请检查 API Key、Base 地址与套餐额度。"
+        "</div>"
+    )
+
+
 def _render_card(p: Paper) -> str:
     # rate = get_stars(p.score)
     rate = round(p.score, 1) if p.score is not None else "Unknown"
@@ -194,11 +208,17 @@ def _render_card(p: Paper) -> str:
     )
 
 
-def render_email(papers: list[Paper], source_counts: dict[str, int] | None = None) -> str:
+def render_email(
+    papers: list[Paper],
+    source_counts: dict[str, int] | None = None,
+    tldr_stats: dict | None = None,
+) -> str:
     from datetime import datetime, timezone, timedelta
 
     date_label = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
     parts = [get_header_html(source_counts, date_label)]
+    if tldr_stats and tldr_stats.get("warn"):
+        parts.append(get_tldr_warning_html(tldr_stats))
     if len(papers) == 0:
         return framework.replace("__CONTENT__", "".join(parts) + get_empty_html())
 
