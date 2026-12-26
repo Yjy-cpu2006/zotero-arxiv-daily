@@ -379,10 +379,13 @@ class Executor:
         budget = int(self.config.executor.get("tldr_time_budget_seconds", 900))
         breaker = int(self.config.executor.get("tldr_breaker_threshold", 3))
 
+        # 机构提取每篇要多一次模型调用；额度紧张时关掉可省一半消耗（邮件显示 Unknown Affiliation）
+        want_affiliations = bool(self.config.executor.get("generate_affiliations", True))
+
         def _generate_one(p):
             p.generate_tldr(self.openai_client, self.config.llm)
             # 摘要都失败了就别再为机构提取再烧一轮重试：同一套限流，必然一起失败
-            if not getattr(p, "tldr_failed", False):
+            if want_affiliations and not getattr(p, "tldr_failed", False):
                 p.generate_affiliations(self.openai_client, self.config.llm)
 
         skipped = generate_tldrs_with_breaker(selected, _generate_one, budget, breaker)
