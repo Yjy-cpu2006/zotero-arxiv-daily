@@ -6,6 +6,7 @@ from .retriever import get_retriever_cls
 from .protocol import CorpusPaper
 import random
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from .reranker import get_reranker_cls
 from .construct_email import render_email
@@ -361,28 +362,45 @@ class Executor:
         )
         return reordered
 
-    def run(self):
-        corpus = self.fetch_zotero_corpus()
-        corpus = self.filter_corpus(corpus)
-        if len(corpus) == 0:
-            logger.error(f"No zotero papers found. Please check your zotero settings:\n{self.config.zotero}")
-            return
-        all_papers: list[Paper] = []
-        source_counts: dict[str, int] = {}
-        for source, retriever in self.retrievers.items():
-            logger.info(f"Retrieving {source} papers...")
+    def _fetch_sources(self) -> tuple[list[Paper], dict[str, int]]:
+        """并发抓取所有来源：来源之间互不依赖，串行时最慢的来源会阻塞其余全部。
+
+        单个来源崩溃仍然只影响自己（计数记 0）；结果按来源配置顺序汇总，日志稳定可读。
+        """
+
+        def _one(item):
+            source, retriever = item
             try:
-                papers = retriever.retrieve_papers()
+                return source, retriever.retrieve_papers()
             except Exception as exc:
                 # 单个来源崩溃不再拖垮整次运行，其他来源照常出邮件
                 logger.error(f"Retriever {source} failed and was skipped: {exc}")
-                papers = []
+                return source, []
+
+        workers = int(self.config.executor.get("fetch_workers", 0) or 0)
+        workers = workers or min(6, max(1, len(self.retrievers)))
+        logger.info(f"Fetching {len(self.retrievers)} sources with {workers} workers")
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            results = list(pool.map(_one, self.retrievers.items()))
+
+        all_papers: list[Paper] = []
+        source_counts: dict[str, int] = {}
+        for source, papers in results:
             source_counts[source] = len(papers)
             if not papers:
                 logger.warning(f"No {source} papers found this run")
                 continue
             logger.info(f"Retrieved {len(papers)} {source} papers")
             all_papers.extend(papers)
+        return all_papers, source_counts
+
+    def run(self):
+        corpus = self.fetch_zotero_corpus()
+        corpus = self.filter_corpus(corpus)
+        if len(corpus) == 0:
+            logger.error(f"No zotero papers found. Please check your zotero settings:\n{self.config.zotero}")
+            return
+        all_papers, source_counts = self._fetch_sources()
         before = len(all_papers)
         all_papers = dedupe_papers(all_papers)
         if len(all_papers) < before:
