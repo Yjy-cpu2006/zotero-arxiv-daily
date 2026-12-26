@@ -411,3 +411,28 @@ def test_prerank_cap_prefers_topic_matches(config):
     capped = ex._prerank_cap(papers, 3)
     assert len(capped) == 3
     assert [p.title for p in capped] == ["mRNA 研究", "疫苗论文", "无关一"]
+
+
+def test_feedback_adjusts_quotas(config):
+    # AC-39：净支持度差距 ≥2 时挪 1 个名额，最低保底 1
+    from zotero_arxiv_daily.executor import Executor
+    from zotero_arxiv_daily.protocol import Paper
+
+    ex = Executor(config)
+    topics = ["生物制药", "微生物", "小球藻与微藻", "合成生物学", "微生物与生化药学", "生物学"]
+    papers = []
+    for topic in topics:
+        for i in range(4):
+            papers.append(Paper(source="t", title=f"{topic}-{i}", authors=[],
+                                abstract="a", url="u", topic=topic))
+
+    scores = {"生物制药": 3, "生物学": -1}
+    selected = ex._select(papers, topics, scores)
+    counts = {}
+    for p in selected:
+        counts[p.topic] = counts.get(p.topic, 0) + 1
+
+    assert len(selected) == 18
+    assert counts["生物制药"] == 4
+    assert counts["生物学"] == 2
+    assert counts["微生物"] == 3
