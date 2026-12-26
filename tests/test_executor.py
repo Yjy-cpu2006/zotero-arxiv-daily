@@ -385,3 +385,26 @@ def test_fetch_sources_runs_in_parallel_and_isolates_failures(config):
     assert counts == {"slow": 1, "boom": 0}
     assert papers == ["paper-a"]
     assert elapsed < 0.8, elapsed
+
+
+
+def test_prerank_cap_prefers_topic_matches(config):
+    # AC-37：命中主题的优先保留，稳定顺序
+    from zotero_arxiv_daily.executor import Executor
+    from zotero_arxiv_daily.protocol import Paper
+
+    ex = Executor(config)
+    config.executor.topic_keywords = {"生物制药": ["mRNA", "vaccine"]}
+
+    def mk(title, abstract):
+        return Paper(source="test", title=title, authors=[], abstract=abstract, url="u")
+
+    papers = [
+        mk("无关一", "nothing relevant"),
+        mk("mRNA 研究", "about mRNA vaccine"),
+        mk("无关二", "also nothing"),
+        mk("疫苗论文", "vaccine and therapy"),
+    ]
+    capped = ex._prerank_cap(papers, 3)
+    assert len(capped) == 3
+    assert [p.title for p in capped] == ["mRNA 研究", "疫苗论文", "无关一"]
