@@ -24,6 +24,8 @@ class BaseRetriever(ABC):
     def retrieve_papers(self) -> list[Paper]:
         raw_papers = self._retrieve_raw_papers()
         logger.info("Processing papers...")
+        # 转换节流：预印本平台需要（arXiv 要求），期刊/OpenAlex 可置 0 省约 1 秒/篇
+        convert_delay = float(getattr(self.retriever_config, "convert_delay", 1.0) or 0)
         papers = []
         for raw_paper in tqdm(raw_papers, total=len(raw_papers), desc="Converting papers"):
             try:
@@ -33,7 +35,8 @@ class BaseRetriever(ABC):
                 continue
             if paper is not None:
                 papers.append(paper)
-            sleep(1)
+            if convert_delay:
+                sleep(convert_delay)
         return papers
 
 registered_retrievers = {}
