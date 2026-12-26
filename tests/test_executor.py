@@ -393,8 +393,11 @@ def test_prerank_cap_prefers_topic_matches(config):
     from zotero_arxiv_daily.executor import Executor
     from zotero_arxiv_daily.protocol import Paper
 
+    from omegaconf import open_dict
+
     ex = Executor(config)
-    config.executor.topic_keywords = {"生物制药": ["mRNA", "vaccine"]}
+    with open_dict(config.executor):
+        config.executor.topic_keywords = {"生物制药": ["mRNA", "vaccine"]}
 
     def mk(title, abstract):
         return Paper(source="test", title=title, authors=[], abstract=abstract, url="u")
