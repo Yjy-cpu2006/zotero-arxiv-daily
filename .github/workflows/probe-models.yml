@@ -10,19 +10,35 @@ permissions:
 jobs:
   probe:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
-      - name: Probe GitHub Models
+      - name: Probe GitHub Models (SDK + REST)
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -u
-          echo "== chat/completions =="
-          code=$(curl -sS -o /tmp/r.json -w "%{http_code}" \
+          echo "== REST /inference/models =="
+          curl -sS -D /tmp/h.txt -o /tmp/m.json -w "HTTP %{http_code}\n" \
             -H "Authorization: Bearer $TOKEN" \
-            -H "Content-Type: application/json" \
-            -d '{"model":"openai/gpt-4o-mini","messages":[{"role":"user","content":"用一句中文概括：光照强度提高使微藻油脂含量上升。"}],"max_tokens":80}' \
-            https://models.github.ai/inference/chat/completions)
-          echo "HTTP $code"
-          head -c 800 /tmp/r.json || true
+            -H "Accept: application/json" \
+            https://models.github.ai/inference/models || true
+          head -c 300 /tmp/h.txt || true
           echo
+          head -c 400 /tmp/m.json || true
+          echo
+          echo "== openai SDK =="
+          python3 -m pip install -q openai >/dev/null 2>&1 || true
+          python3 - <<'PY'
+          import os
+          from openai import OpenAI
+          c = OpenAI(base_url="https://models.github.ai/inference", api_key=os.environ["TOKEN"])
+          try:
+              r = c.chat.completions.create(
+                  model="openai/gpt-4o-mini",
+                  messages=[{"role": "user", "content": "Summarize in one Chinese sentence: higher light intensity raises lipid content in microalgae."}],
+                  max_tokens=80,
+              )
+              print("SDK OK:", (r.choices[0].message.content or "")[:160])
+          except Exception as e:
+              print("SDK ERR:", type(e).__name__, str(e)[:300])
+          PY
