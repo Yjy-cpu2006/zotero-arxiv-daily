@@ -98,3 +98,12 @@ def test_render_email_no_warning_below_threshold():
     papers = [make_sample_paper(score=7.0, tldr="ok")]
     html = render_email(papers, tldr_stats={"degraded": 0, "total": 3, "warn": False})
     assert "摘要生成异常" not in html
+
+
+def test_render_email_has_feedback_buttons():
+    # AC-38：每张卡片有 👍/👎，指向预填 Issue
+    paper = make_sample_paper(score=7.0, tldr="ok")
+    html = render_email([paper])
+    assert "issues/new?title=" in html
+    assert "%F0%9F%91%8D" in html  # 👍
+    assert "%F0%9F%91%8E" in html  # 👎
