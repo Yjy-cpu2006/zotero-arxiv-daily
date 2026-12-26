@@ -76,6 +76,8 @@ class Paper:
     score: Optional[float] = None
     venue: Optional[str] = None
     topic: Optional[str] = None
+    # 生成失败时为 True：调用方据此统计降级比例，避免「整批模型失效」被静默吞掉
+    tldr_failed: bool = False
 
     def _generate_tldr_with_llm(self, openai_client:OpenAI,llm_params:dict) -> str:
         lang = llm_params.get('language', 'English')
@@ -116,9 +118,11 @@ class Paper:
         try:
             tldr = self._generate_tldr_with_llm(openai_client,llm_params)
             self.tldr = tldr
+            self.tldr_failed = False
             return tldr
         except Exception as e:
             logger.warning(f"Failed to generate tldr of {self.url}: {e}")
+            self.tldr_failed = True
             tldr = self.abstract
             self.tldr = tldr
             return tldr
