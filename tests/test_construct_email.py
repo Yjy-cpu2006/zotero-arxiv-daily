@@ -84,3 +84,17 @@ def test_render_email_has_zotero_save_link():
     html = render_email([paper])
     assert "存入 Zotero" in html
     assert "https://www.zotero.org/save?url=https%3A%2F%2Farxiv.org%2Fabs%2F2026.00001" in html
+
+
+def test_render_email_warns_when_tldr_degraded():
+    # AC-29：降级比例达到阈值时，邮件头部必须出现警示条
+    papers = [make_sample_paper(score=7.0, tldr="ok") for _ in range(3)]
+    html = render_email(papers, tldr_stats={"degraded": 2, "total": 3, "warn": True})
+    assert "摘要生成异常" in html
+    assert "2/3" in html
+
+
+def test_render_email_no_warning_below_threshold():
+    papers = [make_sample_paper(score=7.0, tldr="ok")]
+    html = render_email(papers, tldr_stats={"degraded": 0, "total": 3, "warn": False})
+    assert "摘要生成异常" not in html
