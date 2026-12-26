@@ -293,6 +293,25 @@ class Executor:
         return corpus
 
     
+    def _prerank_cap(self, papers: list[Paper], cap: int) -> list[Paper]:
+        """重排序前按主题关键词预筛，控制 CPU 嵌入量。
+
+        嵌入很慢（CPU 上每篇约 2 秒），而最终只选 18 篇；把候选压到 cap 篇，
+        命中主题的优先保留（稳定排序，同组内保持原顺序）。cap<=0 时不做任何事。
+        """
+        if cap <= 0 or len(papers) <= cap:
+            return papers
+        keywords = self.config.executor.get('topic_keywords', {}) or {}
+        all_kw = [str(k).lower() for kws in keywords.values() for k in (kws or [])]
+
+        def _hit(p: Paper) -> bool:
+            text = f"{p.title} {p.abstract}".lower()
+            return any(k in text for k in all_kw)
+
+        scored = [(1 if _hit(p) else 0, p) for p in papers]
+        scored.sort(key=lambda item: item[0], reverse=True)  # 稳定：命中优先
+        return [p for _, p in scored[:cap]]
+
     def _rank(self, papers: list[Paper], corpus: list[CorpusPaper]) -> list[Paper]:
         """按与 Zotero 库的相似度打分并降序返回。
 
@@ -407,6 +426,13 @@ class Executor:
             logger.info(f"Removed {before - len(all_papers)} duplicate papers across sources")
         all_papers = assign_topics(all_papers, self.config.executor.get('topic_keywords', {}) or {})
         logger.info(f"Total {len(all_papers)} papers retrieved; per source: {source_counts}")
+        # 重排序前按主题预筛候选：CPU 嵌入很慢，最终只选 18 篇，候选量没必要全量
+        cap = int(self.config.executor.get('reranker_max_candidates', 0) or 0)
+        if cap:
+            before_cap = len(all_papers)
+            all_papers = self._prerank_cap(all_papers, cap)
+            if len(all_papers) < before_cap:
+                logger.info(f"Pre-filtered {before_cap} -> {len(all_papers)} candidates before reranking")
         if not all_papers and not self.config.executor.send_empty:
             logger.info("No new papers found. No email will be sent.")
             return
