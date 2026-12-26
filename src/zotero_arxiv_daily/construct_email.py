@@ -54,7 +54,7 @@ def get_empty_html():
   """
   return block_template
 
-def get_block_html(title:str, authors:str, rate:str, tldr:str, pdf_url:str, affiliations:str=None, venue:str=None, source:str=None, pdf_label:str='PDF', save_url:str=None):
+def get_block_html(title:str, authors:str, rate:str, tldr:str, pdf_url:str, affiliations:str=None, venue:str=None, source:str=None, pdf_label:str='PDF', save_url:str=None, feedback_buttons:str=''):
     block_template = """
     <table border="0" cellpadding="0" cellspacing="0" width="100%" style="font-family: Arial, sans-serif; border: 1px solid #ddd; border-radius: 8px; padding: 16px; background-color: #f9f9f9;">
     <tr>
@@ -87,7 +87,7 @@ def get_block_html(title:str, authors:str, rate:str, tldr:str, pdf_url:str, affi
 
     <tr>
         <td style="padding: 8px 0;">
-            <a href="{pdf_url}" style="display: inline-block; text-decoration: none; font-size: 14px; font-weight: bold; color: #fff; background-color: #d9534f; padding: 8px 16px; border-radius: 4px;">{pdf_label}</a>{save_button}
+            <a href="{pdf_url}" style="display: inline-block; text-decoration: none; font-size: 14px; font-weight: bold; color: #fff; background-color: #d9534f; padding: 8px 16px; border-radius: 4px;">{pdf_label}</a>{save_button}{feedback_buttons}
         </td>
     </tr>
 </table>
@@ -102,7 +102,7 @@ def get_block_html(title:str, authors:str, rate:str, tldr:str, pdf_url:str, affi
             'font-weight: bold; color: #fff; background-color: #2f6f9f; padding: 8px 16px; '
             'border-radius: 4px; margin-left: 8px;">存入 Zotero</a>'
         )
-    return block_template.format(title=title, authors=authors,rate=rate, tldr=tldr, pdf_url=pdf_url, affiliations=affiliations, venue=venue or '-', source=source or '-', pdf_label=pdf_label, save_button=save_button)
+    return block_template.format(title=title, authors=authors,rate=rate, tldr=tldr, pdf_url=pdf_url, affiliations=affiliations, venue=venue or '-', source=source or '-', pdf_label=pdf_label, save_button=save_button, feedback_buttons=feedback_buttons)
 
 def get_stars(score:float):
     full_star = '<span class="full-star">⭐</span>'
@@ -183,6 +183,31 @@ def get_tldr_warning_html(stats: dict) -> str:
     )
 
 
+FEEDBACK_REPO = "Yjy-cpu2006/zotero-arXiv-Daily"
+
+
+def _feedback_url(verdict: str, p: Paper) -> str:
+    """预填一条反馈 Issue：标题以「符号 主题 论文标题」开头，汇总脚本按此格式解析。"""
+    from urllib.parse import quote as _q
+
+    topic = getattr(p, "topic", None) or "未分类"
+    title = f"{verdict} {topic} {p.title}"[:180]
+    body = f"{verdict} 反馈\n\n主题：{topic}\n论文：{p.title}\n链接：{p.url}\n来源：{p.source}\n"
+    return f"https://github.com/{FEEDBACK_REPO}/issues/new?title={_q(title)}&body={_q(body)}"
+
+
+def _feedback_buttons_html(p: Paper) -> str:
+    style = (
+        "display:inline-block;text-decoration:none;font-size:13px;"
+        "padding:6px 10px;border-radius:4px;margin-left:8px;"
+    )
+    return "".join(
+        f'<a href="{_feedback_url(mark, p)}" style="{style}color:#fff;background:{color}">'
+        f"{mark} {label}</a>"
+        for mark, label, color in (("👍", "有用", "#2e7d32"), ("👎", "不相关", "#6b7280"))
+    )
+
+
 def _render_card(p: Paper) -> str:
     # rate = get_stars(p.score)
     rate = round(p.score, 1) if p.score is not None else "Unknown"
@@ -205,6 +230,7 @@ def _render_card(p: Paper) -> str:
         p.title, authors, rate, p.tldr, p.pdf_url, affiliations,
         venue=p.venue, source=p.source, pdf_label=pdf_label,
         save_url=p.url or p.pdf_url,
+        feedback_buttons=_feedback_buttons_html(p),
     )
 
 
