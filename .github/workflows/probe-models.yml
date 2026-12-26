@@ -1,0 +1,28 @@
+name: Probe LLM providers
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  models: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Probe GitHub Models
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -u
+          echo "== chat/completions =="
+          code=$(curl -sS -o /tmp/r.json -w "%{http_code}" \
+            -H "Authorization: Bearer $TOKEN" \
+            -H "Content-Type: application/json" \
+            -d '{"model":"openai/gpt-4o-mini","messages":[{"role":"user","content":"用一句中文概括：光照强度提高使微藻油脂含量上升。"}],"max_tokens":80}' \
+            https://models.github.ai/inference/chat/completions)
+          echo "HTTP $code"
+          head -c 800 /tmp/r.json || true
+          echo
