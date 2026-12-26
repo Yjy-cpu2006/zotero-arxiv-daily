@@ -4,9 +4,11 @@ from omegaconf import DictConfig, ListConfig
 from .utils import glob_match
 from .retriever import get_retriever_cls
 from .protocol import CorpusPaper
+import json
 import random
 import time
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from datetime import datetime, timedelta
 from .reranker import get_reranker_cls
 from .construct_email import render_email
@@ -327,16 +329,38 @@ class Executor:
             logger.warning(f"Reranker unavailable, keeping source order: {exc}")
             return list(papers)
 
-    def _select(self, papers: list[Paper], topic_order: list[str]) -> list[Paper]:
+    def _load_feedback(self) -> dict[str, int]:
+        """读取反馈汇总（.state/feedback.json）；不存在或损坏时静默返回空。"""
+        path = Path(".state/feedback.json")
+        if not path.exists():
+            return {}
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            return {str(k): int(v) for k, v in (data.get("topics") or {}).items()}
+        except Exception as exc:
+            logger.warning(f"Feedback state ignored: {exc}")
+            return {}
+
+    def _select(self, papers: list[Paper], topic_order: list[str],
+                scores: dict[str, int] | None = None) -> list[Paper]:
         """先按主题配额各取 N 篇（保证六个方向都有），再按相似度补齐。
 
         没有主题标签的来源（预印本）排在主题之后补齐剩余名额；
         主题内、补齐段内部都保持传入顺序（即相似度降序）。
+        `scores` 是反馈净支持度：最高与最低差距 ≥2 时挪 1 个名额，最低保底 1 个。
         """
         limit = int(self.config.executor.max_paper_num)
         if not topic_order:
             return papers[:limit]
         per_topic = max(1, limit // max(1, len(topic_order)))
+        quotas = {topic: per_topic for topic in topic_order}
+        if scores:
+            best = max(topic_order, key=lambda t: scores.get(t, 0))
+            worst = min(topic_order, key=lambda t: scores.get(t, 0))
+            if scores.get(best, 0) - scores.get(worst, 0) >= 2 and quotas[worst] > 1:
+                quotas[best] += 1
+                quotas[worst] -= 1
+                logger.info(f"Feedback adjusted quotas: {best} +1, {worst} -1")
         by_topic: dict[str, list[Paper]] = {t: [] for t in topic_order}
         others: list[Paper] = []
         for paper in papers:
@@ -347,10 +371,10 @@ class Executor:
                 bucket.append(paper)
         selected: list[Paper] = []
         for topic in topic_order:
-            selected.extend(by_topic[topic][:per_topic])
+            selected.extend(by_topic[topic][:quotas[topic]])
         selected.extend(others)
         for topic in topic_order:
-            selected.extend(by_topic[topic][per_topic:])
+            selected.extend(by_topic[topic][quotas[topic]:])
         return selected[:limit]
 
     def _weight_topics_by_recent_corpus(self, topic_order: list[str], corpus: list[CorpusPaper]) -> list[str]:
@@ -447,7 +471,12 @@ class Executor:
             topic_order = self._weight_topics_by_recent_corpus(topic_order, corpus)
         if topic_order:
             logger.info(f'Using fixed topic order: {topic_order}')
-        selected = self._select(ranked_papers, topic_order)
+        feedback_scores = (
+            self._load_feedback()
+            if bool(self.config.executor.get("feedback_boost", False))
+            else {}
+        )
+        selected = self._select(ranked_papers, topic_order, feedback_scores)
         logger.info(f"Selected {len(selected)} papers for the email")
         logger.info(
             "Selected papers (topic:score): "
