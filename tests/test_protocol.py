@@ -154,3 +154,33 @@ def test_affiliations_error_returns_none(llm_params):
     result = paper.generate_affiliations(broken_client, llm_params)
     assert result is None
     assert paper.affiliations is None
+
+
+def test_quota_exceeded_is_not_retried(llm_params):
+    # AC-32：额度耗尽是硬限制，重试 4 次只是浪费时间和额度
+    from types import SimpleNamespace
+
+    import httpx
+    from openai import RateLimitError
+
+    from zotero_arxiv_daily.protocol import _request_llm
+
+    response = httpx.Response(429, request=httpx.Request("POST", "https://example.invalid/v1"))
+    err = RateLimitError(
+        "429 quota exceeded", response=response,
+        body={"error": {"code": "quota_exceeded", "message": "quota exceeded"}},
+    )
+    calls = []
+
+    class _Completions:
+        def create(self, **kwargs):
+            calls.append(kwargs)
+            raise err
+
+    class _Client:
+        def __init__(self):
+            self.chat = SimpleNamespace(completions=_Completions())
+
+    with pytest.raises(RateLimitError):
+        _request_llm(_Client(), llm_params, [{"role": "user", "content": "hi"}])
+    assert len(calls) == 1
