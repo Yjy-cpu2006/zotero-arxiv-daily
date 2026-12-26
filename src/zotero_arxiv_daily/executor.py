@@ -187,6 +187,37 @@ def generate_tldrs_with_breaker(papers, generate_one, budget_seconds,
     return skipped
 
 
+class ModelRotatingClient:
+    """额度耗尽时按顺序换模型（同平台各模型额度独立，实测可互补）。
+
+    只对「quota」类错误轮换：限流、网络错误在 protocol 层已有重试，这里换模型只会放大
+    请求量。`responses` 接口保持原样透传，不参与轮换（当前配置走 chat_completion）。
+    """
+
+    def __init__(self, client, primary_model: str, fallback_models: list[str]):
+        from types import SimpleNamespace
+
+        self._client = client
+        self._models = [primary_model] + [
+            m for m in fallback_models if m and m != primary_model
+        ]
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+        self.responses = getattr(client, "responses", None)
+
+    def _create(self, **kwargs):
+        last_error = None
+        for model in self._models:
+            kwargs["model"] = model
+            try:
+                return self._client.chat.completions.create(**kwargs)
+            except Exception as exc:
+                if "quota" not in str(exc).lower():
+                    raise
+                last_error = exc
+                logger.warning(f"Model {model} quota exhausted; rotating to the next one")
+        raise last_error
+
+
 class Executor:
     def __init__(self, config:DictConfig):
         self.config = config
@@ -196,6 +227,13 @@ class Executor:
             source: get_retriever_cls(source)(config) for source in config.executor.source
         }
         self.openai_client = OpenAI(api_key=config.llm.api.key, base_url=config.llm.api.base_url)
+        # 各模型额度独立：主模型报 quota 时按 fallback_models 顺序换一个继续
+        fallback_models = [str(m) for m in (config.llm.get("fallback_models", []) or [])]
+        primary_model = str(config.llm.get("generation_kwargs", {}).get("model", ""))
+        if fallback_models and primary_model:
+            self.openai_client = ModelRotatingClient(
+                self.openai_client, primary_model, fallback_models
+            )
         self._reranker = None
 
     @property
