@@ -420,11 +420,14 @@ def test_feedback_adjusts_quotas(config):
 
     ex = Executor(config)
     topics = ["生物制药", "微生物", "小球藻与微藻", "合成生物学", "微生物与生化药学", "生物学"]
-    limit = int(config.executor.max_paper_num)
-    base = limit // len(topics)
+    from omegaconf import open_dict
+
+    with open_dict(config.executor):
+        config.executor.max_paper_num = 18
+
     papers = []
     for topic in topics:
-        for i in range(base + 2):
+        for i in range(4):
             papers.append(Paper(source="t", title=f"{topic}-{i}", authors=[],
                                 abstract="a", url="u", topic=topic))
 
@@ -434,7 +437,7 @@ def test_feedback_adjusts_quotas(config):
     for p in selected:
         counts[p.topic] = counts.get(p.topic, 0) + 1
 
-    assert len(selected) == limit
-    assert counts["生物制药"] == base + 1
-    assert counts["生物学"] == base - 1
-    assert counts["微生物"] == base
+    assert len(selected) == 18
+    assert counts["生物制药"] == 4
+    assert counts["生物学"] == 2
+    assert counts["微生物"] == 3
