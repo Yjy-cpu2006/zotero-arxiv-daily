@@ -319,3 +319,44 @@ def test_tldr_breaker_resets_after_success():
     skipped = generate_tldrs_with_breaker(papers, flaky, 60, threshold=3)
     assert len(calls) == 6
     assert skipped == 0
+
+
+def test_model_rotation_on_quota_error():
+    # AC-33：主模型额度耗尽时自动换下一个模型
+    from types import SimpleNamespace
+
+    from zotero_arxiv_daily.executor import ModelRotatingClient
+
+    seen = []
+
+    class _Completions:
+        def create(self, **kwargs):
+            seen.append(kwargs["model"])
+            if kwargs["model"] == "primary":
+                raise RuntimeError("429 quota exceeded")
+            return f"ok:{kwargs['model']}"
+
+    base = SimpleNamespace(chat=SimpleNamespace(completions=_Completions()))
+    client = ModelRotatingClient(base, "primary", ["backup1", "backup2"])
+    assert client.chat.completions.create(messages=[]) == "ok:backup1"
+    assert seen == ["primary", "backup1"]
+
+
+def test_model_rotation_does_not_switch_on_other_errors():
+    # 非额度错误不轮换：换模型只会放大请求量
+    from types import SimpleNamespace
+
+    from zotero_arxiv_daily.executor import ModelRotatingClient
+
+    seen = []
+
+    class _Completions:
+        def create(self, **kwargs):
+            seen.append(kwargs["model"])
+            raise RuntimeError("500 server error")
+
+    base = SimpleNamespace(chat=SimpleNamespace(completions=_Completions()))
+    client = ModelRotatingClient(base, "primary", ["backup1"])
+    with pytest.raises(RuntimeError):
+        client.chat.completions.create(messages=[])
+    assert seen == ["primary"]
