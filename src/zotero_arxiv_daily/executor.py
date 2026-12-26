@@ -153,6 +153,40 @@ def assign_topics(papers: list[Paper], keyword_map) -> list[Paper]:
     return papers
 
 
+_TLDR_BREAKER_THRESHOLD = 3
+
+
+def generate_tldrs_with_breaker(papers, generate_one, budget_seconds,
+                                threshold=_TLDR_BREAKER_THRESHOLD) -> int:
+    """按时间预算生成摘要；连续失败达到阈值即熔断，剩余论文保留原文摘要。
+
+    模型额度耗尽时每次调用要重试 4 次（约 65 秒），逐篇硬跑既浪费时间又可能顶到工作流
+    上限。熔断只影响摘要生成，不影响选文与发信；被跳过的篇数计入降级比例，由邮件头部
+    警示条暴露（FR-29）。返回被跳过的篇数。
+    """
+    deadline = time.monotonic() + budget_seconds
+    skipped = 0
+    failures = 0
+    tripped = False
+    for p in tqdm(papers):
+        if tripped or time.monotonic() > deadline:
+            skipped += 1
+            p.tldr = p.tldr or p.abstract
+            continue
+        generate_one(p)
+        if getattr(p, "tldr_failed", False):
+            failures += 1
+            if failures >= threshold:
+                tripped = True
+                logger.warning(
+                    f"TLDR breaker tripped after {failures} consecutive failures; "
+                    "remaining papers keep their English abstract"
+                )
+        else:
+            failures = 0
+    return skipped
+
+
 class Executor:
     def __init__(self, config:DictConfig):
         self.config = config
@@ -343,18 +377,19 @@ class Executor:
         logger.info("Generating TLDR and affiliations...")
         # 时间预算：无上限时，限流会把一次运行拖成一两个小时；到点后剩余论文保留英文原文摘要
         budget = int(self.config.executor.get("tldr_time_budget_seconds", 900))
-        deadline = time.monotonic() + budget
-        skipped = 0
-        for p in tqdm(selected):
-            if time.monotonic() > deadline:
-                skipped += 1
-                p.tldr = p.tldr or p.abstract
-                continue
+        breaker = int(self.config.executor.get("tldr_breaker_threshold", 3))
+
+        def _generate_one(p):
             p.generate_tldr(self.openai_client, self.config.llm)
-            p.generate_affiliations(self.openai_client, self.config.llm)
+            # 摘要都失败了就别再为机构提取再烧一轮重试：同一套限流，必然一起失败
+            if not getattr(p, "tldr_failed", False):
+                p.generate_affiliations(self.openai_client, self.config.llm)
+
+        skipped = generate_tldrs_with_breaker(selected, _generate_one, budget, breaker)
         if skipped:
             logger.warning(
-                f"TLDR time budget ({budget}s) exhausted; {skipped} papers kept their English abstract"
+                f"TLDR generation stopped early (budget/breaker); "
+                f"{skipped} papers kept their English abstract"
             )
         # FR-29：整批摘要降级（额度耗尽、Key 失效）不会让主流程报错，必须在邮件里主动亮出来
         degraded = skipped + sum(1 for p in selected if getattr(p, "tldr_failed", False))
