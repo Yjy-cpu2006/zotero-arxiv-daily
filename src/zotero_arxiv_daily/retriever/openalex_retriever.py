@@ -19,6 +19,7 @@ import requests
 from loguru import logger
 
 from .base import BaseRetriever, register_retriever
+from ._concurrency import run_queries
 from ._state import load_seen, mark_seen
 from ..protocol import Paper
 
@@ -100,66 +101,79 @@ class OpenAlexRetriever(BaseRetriever):
         window_start, window_end = self._index_window()
         publish_from = today - timedelta(days=PUBLICATION_LOOKBACK_DAYS)
         already_sent = load_seen()
+        window_start_s, window_end_s = window_start.isoformat(), window_end.isoformat()
+
+        # FR-35：检索式之间互不依赖，并发执行；同一条检索式的分页依赖 next_cursor，保持串行
+        tasks = [(topic, query) for topic, queries in self.topic_blocks for query in queries]
+
+        def _fetch(task: tuple[str, str]) -> list[dict]:
+            _topic, query = task
+            items: list[dict] = []
+            cursor = "*"
+            for page in range(1, MAX_PAGES + 1):
+                params = {
+                    "search": query,
+                    # type:article 已排除预印本（OpenAlex 把预印本单独归为 preprint）
+                    "filter": f"type:article,from_publication_date:{publish_from.isoformat()}",
+                    "sort": "publication_date:desc",
+                    "per_page": PER_PAGE,
+                    "select": (
+                        "id,doi,title,created_date,publication_date,"
+                        "primary_location,open_access,best_oa_location,"
+                        "abstract_inverted_index,authorships"
+                    ),
+                    "api_key": self.api_key,
+                }
+                if cursor != "*":
+                    params["cursor"] = cursor
+                try:
+                    response = requests.get(
+                        valid_url(OPENALEX_API),
+                        params=params,
+                        headers={"User-Agent": USER_AGENT},
+                        timeout=REQUEST_TIMEOUT,
+                    )
+                    response.raise_for_status()
+                    payload = response.json()
+                    results = payload.get("results", []) or []
+                except Exception as exc:
+                    logger.warning(f"OpenAlex query failed ({query}, page {page}): {exc}")
+                    break
+                logger.info(f"OpenAlex query '{query}' page {page} returned {len(results)} results")
+                items.extend(results)
+                in_window = sum(
+                    1
+                    for item in results
+                    if window_start_s <= (item.get("created_date") or "")[:10] <= window_end_s
+                )
+                next_cursor = (payload.get("meta") or {}).get("next_cursor")
+                if len(results) < PER_PAGE or not next_cursor or next_cursor == cursor or in_window == 0:
+                    break
+                cursor = next_cursor
+            return items
+
+        fetched = run_queries(tasks, _fetch)
+
+        # 合并与去重放在线程外串行做：seen_ids / already_sent 是共享状态
         seen_ids: set[str] = set()
-        fresh_ids: set[str] = set()
         skipped = 0
         raw_papers: list[dict] = []
-        for topic, queries in self.topic_blocks:
-            for query in queries:
-                cursor = "*"
-                for page in range(1, MAX_PAGES + 1):
-                    params = {
-                        "search": query,
-                        # type:article 已排除预印本（OpenAlex 把预印本单独归为 preprint）
-                        "filter": f"type:article,from_publication_date:{publish_from.isoformat()}",
-                        "sort": "publication_date:desc",
-                        "per_page": PER_PAGE,
-                        "select": (
-                            "id,doi,title,created_date,publication_date,"
-                            "primary_location,open_access,best_oa_location,"
-                            "abstract_inverted_index,authorships"
-                        ),
-                        "api_key": self.api_key,
-                    }
-                    if cursor != "*":
-                        params["cursor"] = cursor
-                    try:
-                        response = requests.get(
-                            valid_url(OPENALEX_API),
-                            params=params,
-                            headers={"User-Agent": USER_AGENT},
-                            timeout=REQUEST_TIMEOUT,
-                        )
-                        response.raise_for_status()
-                        payload = response.json()
-                        results = payload.get("results", []) or []
-                    except Exception as exc:
-                        logger.warning(f"OpenAlex query failed ({query}, page {page}): {exc}")
-                        break
-                    logger.info(f"OpenAlex query '{query}' page {page} returned {len(results)} results")
-                    in_window = 0
-                    for item in results:
-                        item_id = str(item.get("id") or item.get("doi") or "")
-                        if not item_id or item_id in seen_ids:
-                            continue
-                        created = (item.get("created_date") or "")[:10]
-                        if not (window_start.isoformat() <= created <= window_end.isoformat()):
-                            continue
-                        in_window += 1
-                        if item_id in already_sent:
-                            skipped += 1
-                            continue
-                        item["_topic"] = topic
-                        seen_ids.add(item_id)
-                        fresh_ids.add(item_id)
-                        raw_papers.append(item)
-                    next_cursor = (payload.get("meta") or {}).get("next_cursor")
-                    if len(results) < PER_PAGE or not next_cursor or next_cursor == cursor or in_window == 0:
-                        break
-                    cursor = next_cursor
+        for topic, results in fetched:
+            for item in results:
+                item_id = str(item.get("id") or item.get("doi") or "")
+                if not item_id or item_id in seen_ids:
+                    continue
+                created = (item.get("created_date") or "")[:10]
+                if not (window_start_s <= created <= window_end_s):
+                    continue
+                if item_id in already_sent:
+                    skipped += 1
+                    continue
+                item["_topic"] = topic
+                seen_ids.add(item_id)
+                raw_papers.append(item)
         if skipped:
             logger.info(f"Skipped {skipped} already-sent OpenAlex papers")
-        pass  # 只在这里过滤；是否已推送由 executor 发信后统一标记
         if self.config.executor.debug:
             raw_papers = raw_papers[:10]
         return raw_papers
