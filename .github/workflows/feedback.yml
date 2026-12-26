@@ -1,0 +1,33 @@
+name: Feedback digest
+
+on:
+  schedule:
+    - cron: '30 13 * * *'   # 北京 21:30，与 22:00 UTC 的主任务错开
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  digest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - name: Tally feedback issues
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SENDER: ${{ secrets.SENDER }}
+          RECEIVER: ${{ secrets.RECEIVER }}
+          SENDER_PASSWORD: ${{ secrets.SENDER_PASSWORD }}
+        run: python3 scripts/feedback_digest.py
+      - name: Commit feedback state
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          if [ -f .state/feedback.json ]; then
+            git add .state/feedback.json
+            git diff --cached --quiet || git commit -m "chore: update feedback tally"
+            git push
+          fi
