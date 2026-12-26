@@ -48,6 +48,10 @@ def _request_llm(openai_client: OpenAI, llm_params: dict, messages: list[dict]) 
         try:
             return _request_llm_once(openai_client, llm_params, messages)
         except (RateLimitError, APIStatusError, APIConnectionError, APITimeoutError) as e:
+            # 额度类 429（quota_exceeded）是账户级硬限制，等再久也不会恢复。
+            # 继续重试只会白烧 4 次请求和 65 秒，额度紧张时等于自己把额度烧光。
+            if "quota" in str(e).lower():
+                raise
             # 4xx（鉴权、参数、模型名等）重试也无济于事，只有 429 和 5xx 才等
             if isinstance(e, APIStatusError) and e.status_code < 500 and not isinstance(e, RateLimitError):
                 raise
