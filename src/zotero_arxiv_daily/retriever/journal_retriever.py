@@ -17,6 +17,7 @@ import requests
 from loguru import logger
 
 from .base import BaseRetriever, register_retriever
+from ._concurrency import run_queries
 from ._state import load_seen, mark_seen
 from ..protocol import Paper
 
@@ -89,62 +90,75 @@ class JournalRetriever(BaseRetriever):
         window_start, window_end = self._index_window()
         publish_from = today - timedelta(days=PUBLICATION_LOOKBACK_DAYS)
         already_sent = load_seen()
+        window_start_s, window_end_s = window_start.isoformat(), window_end.isoformat()
+
+        # FR-35：检索式之间互不依赖，并发执行；同一条检索式的分页依赖 cursorMark，保持串行
+        tasks = [(topic, query) for topic, queries in self.topic_blocks for query in queries]
+
+        def _fetch(task: tuple[str, str]) -> list[dict]:
+            _topic, query = task
+            full_query = (
+                f"({query}) AND SRC:med "
+                f"AND FIRST_PDATE:[{publish_from.isoformat()} TO {today.isoformat()}]"
+            )
+            items: list[dict] = []
+            cursor = "*"
+            for page in range(1, MAX_PAGES + 1):
+                try:
+                    response = requests.get(
+                        valid_url(EUROPE_PMC_API),
+                        params={
+                            "query": full_query,
+                            "format": "json",
+                            "pageSize": PAGE_SIZE,
+                            "resultType": "core",
+                            "cursorMark": cursor,
+                        },
+                        headers={"User-Agent": USER_AGENT},
+                        timeout=REQUEST_TIMEOUT,
+                    )
+                    response.raise_for_status()
+                    payload = response.json()
+                    results = payload.get("resultList", {}).get("result", []) or []
+                except Exception as exc:
+                    logger.warning(f"Europe PMC query failed ({query}, page {page}): {exc}")
+                    break
+                logger.info(f"Journal query '{query}' page {page} returned {len(results)} results")
+                items.extend(results)
+                in_window = sum(
+                    1
+                    for item in results
+                    if window_start_s <= (item.get("firstIndexDate") or "")[:10] <= window_end_s
+                )
+                next_cursor = payload.get("nextCursorMark")
+                # 整页都不在窗口内说明已按收录时间翻过界，不必继续翻页
+                if len(results) < PAGE_SIZE or not next_cursor or next_cursor == cursor or in_window == 0:
+                    break
+                cursor = next_cursor
+            return items
+
+        fetched = run_queries(tasks, _fetch)
+
+        # 合并与去重放在线程外串行做：seen_ids / already_sent 是共享状态
         seen_ids: set[str] = set()
-        fresh_ids: set[str] = set()
         skipped = 0
         raw_papers: list[dict] = []
-        for topic, queries in self.topic_blocks:
-            for query in queries:
-                full_query = (
-                    f"({query}) AND SRC:med "
-                    f"AND FIRST_PDATE:[{publish_from.isoformat()} TO {today.isoformat()}]"
-                )
-                cursor = "*"
-                for page in range(1, MAX_PAGES + 1):
-                    try:
-                        response = requests.get(
-                            valid_url(EUROPE_PMC_API),
-                            params={
-                                "query": full_query,
-                                "format": "json",
-                                "pageSize": PAGE_SIZE,
-                                "resultType": "core",
-                                "cursorMark": cursor,
-                            },
-                            headers={"User-Agent": USER_AGENT},
-                            timeout=REQUEST_TIMEOUT,
-                        )
-                        response.raise_for_status()
-                        payload = response.json()
-                        results = payload.get("resultList", {}).get("result", []) or []
-                    except Exception as exc:
-                        logger.warning(f"Europe PMC query failed ({query}, page {page}): {exc}")
-                        break
-                    logger.info(f"Journal query '{query}' page {page} returned {len(results)} results")
-                    in_window = 0
-                    for item in results:
-                        item_id = str(item.get("id") or item.get("doi") or "")
-                        if not item_id or item_id in seen_ids:
-                            continue
-                        index_date = (item.get("firstIndexDate") or "")[:10]
-                        if not (window_start.isoformat() <= index_date <= window_end.isoformat()):
-                            continue
-                        in_window += 1
-                        if item_id in already_sent:
-                            skipped += 1
-                            continue
-                        item["_topic"] = topic
-                        seen_ids.add(item_id)
-                        fresh_ids.add(item_id)
-                        raw_papers.append(item)
-                    next_cursor = payload.get("nextCursorMark")
-                    # 整页都不在窗口内说明已按收录时间翻过界，不必继续翻页
-                    if len(results) < PAGE_SIZE or not next_cursor or next_cursor == cursor or in_window == 0:
-                        break
-                    cursor = next_cursor
+        for topic, results in fetched:
+            for item in results:
+                item_id = str(item.get("id") or item.get("doi") or "")
+                if not item_id or item_id in seen_ids:
+                    continue
+                index_date = (item.get("firstIndexDate") or "")[:10]
+                if not (window_start_s <= index_date <= window_end_s):
+                    continue
+                if item_id in already_sent:
+                    skipped += 1
+                    continue
+                item["_topic"] = topic
+                seen_ids.add(item_id)
+                raw_papers.append(item)
         if skipped:
             logger.info(f"Skipped {skipped} already-sent journal papers")
-        pass  # 只在这里过滤；是否已推送由 executor 发信后统一标记
         if self.config.executor.debug:
             raw_papers = raw_papers[:10]
         return raw_papers
