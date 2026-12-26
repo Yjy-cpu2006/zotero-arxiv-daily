@@ -356,9 +356,24 @@ class Executor:
             logger.warning(
                 f"TLDR time budget ({budget}s) exhausted; {skipped} papers kept their English abstract"
             )
+        # FR-29：整批摘要降级（额度耗尽、Key 失效）不会让主流程报错，必须在邮件里主动亮出来
+        degraded = skipped + sum(1 for p in selected if getattr(p, "tldr_failed", False))
+        total = len(selected)
+        warn_ratio = float(self.config.executor.get("tldr_failure_warn_ratio", 0.5))
+        tldr_stats = {
+            "degraded": degraded,
+            "total": total,
+            "warn": total > 0 and degraded / total >= warn_ratio,
+        }
+        if tldr_stats["warn"]:
+            logger.warning(
+                f"TLDR degraded for {degraded}/{total} papers (>= {warn_ratio:.0%})"
+            )
         # 发信之后再记已推送编号：只标记真正进入邮件的论文，落选的论文明天还有机会
         mark_pushed(selected)
         logger.info("Sending email...")
-        email_content = render_email(selected, source_counts=source_counts)
+        email_content = render_email(
+            selected, source_counts=source_counts, tldr_stats=tldr_stats
+        )
         send_email(self.config, email_content)
         logger.info("Email sent successfully")
