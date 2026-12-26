@@ -1,0 +1,79 @@
+name: Watchdog
+
+on:
+  schedule:
+    - cron: '0 6 * * *'   # 北京 14:00，主任务（22:00 UTC）应已完成
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check main workflow freshness
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SENDER: ${{ secrets.SENDER }}
+          RECEIVER: ${{ secrets.RECEIVER }}
+          SENDER_PASSWORD: ${{ secrets.SENDER_PASSWORD }}
+        run: |
+          python3 - <<'PY'
+          import json, os, smtplib, subprocess
+          from datetime import datetime, timedelta, timezone
+          from email.mime.text import MIMEText
+
+          repo = os.environ.get("GITHUB_REPOSITORY", "Yjy-cpu2006/zotero-arXiv-Daily")
+          out = subprocess.run(
+              ["gh", "run", "list", "--workflow", "Send emails daily", "--limit", "3",
+               "--json", "status,conclusion,createdAt,databaseId", "--repo", repo],
+              capture_output=True, text=True,
+          )
+          if out.returncode != 0:
+              print("查询失败:", out.stderr[:300]); raise SystemExit(0)
+          runs = json.loads(out.stdout or "[]")
+          if not runs:
+              detail = "找不到主任务的任何运行记录"
+          else:
+              now = datetime.now(timezone.utc)
+              latest = runs[0]
+              created = datetime.fromisoformat(latest["createdAt"].replace("Z", "+00:00"))
+              age_h = (now - created).total_seconds() / 3600
+              recent_fail = [
+                  r for r in runs
+                  if r.get("status") == "completed" and r.get("conclusion") != "success"
+                  and (now - datetime.fromisoformat(r["createdAt"].replace("Z", "+00:00"))).total_seconds() / 3600 <= 26
+              ]
+              problems = []
+              if age_h > 26:
+                  problems.append(f"最近一次运行是 {age_h:.1f} 小时前（预期每天一次）")
+              for r in recent_fail:
+                  problems.append(f"运行 {r['databaseId']} 结论：{r.get('conclusion')}")
+              detail = "；".join(problems)
+
+          if not detail:
+              print("主任务正常")
+              raise SystemExit(0)
+
+          print("异常:", detail)
+          body = (
+              "Zotero arXiv Daily 服务端看门狗报告\n\n" + detail +
+              f"\n\n查看：https://github.com/{repo}/actions"
+          )
+          sender = os.environ.get("SENDER", "")
+          receiver = os.environ.get("RECEIVER", "")
+          password = os.environ.get("SENDER_PASSWORD", "")
+          if sender and receiver and password:
+              msg = MIMEText(body, "plain", "utf-8")
+              msg["Subject"] = "[Zotero arXiv Daily] 运行异常（看门狗）"
+              msg["From"] = sender
+              msg["To"] = receiver
+              with smtplib.SMTP_SSL("smtp.qq.com", 465, timeout=30) as server:
+                  server.login(sender, password)
+                  server.send_message(msg)
+              print("告警邮件已发送")
+          raise SystemExit(1)
+          PY
