@@ -42,15 +42,18 @@ jobs:
               latest = runs[0]
               created = datetime.fromisoformat(latest["createdAt"].replace("Z", "+00:00"))
               age_h = (now - created).total_seconds() / 3600
-              recent_fail = [
-                  r for r in runs
-                  if r.get("status") == "completed" and r.get("conclusion") != "success"
-                  and (now - datetime.fromisoformat(r["createdAt"].replace("Z", "+00:00"))).total_seconds() / 3600 <= 26
-              ]
               problems = []
               if age_h > 26:
                   problems.append(f"最近一次运行是 {age_h:.1f} 小时前（预期每天一次）")
-              for r in recent_fail:
+              for idx, r in enumerate(runs):
+                  created_r = datetime.fromisoformat(r["createdAt"].replace("Z", "+00:00"))
+                  if (now - created_r).total_seconds() / 3600 > 26:
+                      continue
+                  if r.get("status") != "completed" or r.get("conclusion") == "success":
+                      continue
+                  # 已被后续成功运行覆盖的旧失败不再重复报警（避免手动补发后还响一整天）
+                  if any(x.get("conclusion") == "success" for x in runs[:idx]):
+                      continue
                   problems.append(f"运行 {r['databaseId']} 结论：{r.get('conclusion')}")
               detail = "；".join(problems)
 
