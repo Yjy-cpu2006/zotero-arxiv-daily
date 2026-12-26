@@ -281,3 +281,41 @@ def test_run_no_papers_send_empty_true(config, monkeypatch):
     assert len(sent) == 1, "Email should be sent even with no papers when send_empty=true"
     _, _, body = sent[0]
     assert "text/html" in body
+
+
+def test_tldr_breaker_trips_after_consecutive_failures():
+    # AC-31：6 篇全部失败时只调用 3 次，其余直接按降级处理
+    from zotero_arxiv_daily.executor import generate_tldrs_with_breaker
+    from tests.canned_responses import make_sample_paper
+
+    papers = [make_sample_paper(score=7.0) for _ in range(6)]
+    calls = []
+
+    def failing(p):
+        calls.append(p)
+        p.tldr_failed = True
+        p.tldr = p.abstract
+
+    skipped = generate_tldrs_with_breaker(papers, failing, 60, threshold=3)
+    assert len(calls) == 3
+    assert skipped == 3
+    assert all(p.tldr for p in papers)
+
+
+def test_tldr_breaker_resets_after_success():
+    # 成功一次就把连续失败计数清零，不能因为零星失败就熔断
+    from zotero_arxiv_daily.executor import generate_tldrs_with_breaker
+    from tests.canned_responses import make_sample_paper
+
+    papers = [make_sample_paper(score=7.0) for _ in range(6)]
+    outcomes = [True, True, False, True, True, True]
+    calls = []
+
+    def flaky(p):
+        calls.append(p)
+        p.tldr_failed = outcomes[len(calls) - 1]
+        p.tldr = p.abstract if p.tldr_failed else "ok"
+
+    skipped = generate_tldrs_with_breaker(papers, flaky, 60, threshold=3)
+    assert len(calls) == 6
+    assert skipped == 0
