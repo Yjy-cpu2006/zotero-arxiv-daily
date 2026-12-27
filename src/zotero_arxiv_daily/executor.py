@@ -443,6 +443,7 @@ class Executor:
         if len(corpus) == 0:
             logger.error(f"No zotero papers found. Please check your zotero settings:\n{self.config.zotero}")
             return
+        started = time.monotonic()
         all_papers, source_counts = self._fetch_sources()
         before = len(all_papers)
         all_papers = dedupe_papers(all_papers)
@@ -450,6 +451,7 @@ class Executor:
             logger.info(f"Removed {before - len(all_papers)} duplicate papers across sources")
         all_papers = assign_topics(all_papers, self.config.executor.get('topic_keywords', {}) or {})
         logger.info(f"Total {len(all_papers)} papers retrieved; per source: {source_counts}")
+        total_fetched = len(all_papers)
         # 重排序前按主题预筛候选：CPU 嵌入很慢，最终只选 18 篇，候选量没必要全量
         cap = int(self.config.executor.get('reranker_max_candidates', 0) or 0)
         if cap:
@@ -457,6 +459,7 @@ class Executor:
             all_papers = self._prerank_cap(all_papers, cap)
             if len(all_papers) < before_cap:
                 logger.info(f"Pre-filtered {before_cap} -> {len(all_papers)} candidates before reranking")
+        reranked = len(all_papers)
         if not all_papers and not self.config.executor.send_empty:
             logger.info("No new papers found. No email will be sent.")
             return
@@ -521,8 +524,14 @@ class Executor:
         # 发信之后再记已推送编号：只标记真正进入邮件的论文，落选的论文明天还有机会
         mark_pushed(selected)
         logger.info("Sending email...")
+        stats = {
+            "fetched": total_fetched,
+            "reranked": reranked,
+            "selected": len(selected),
+            "seconds": int(time.monotonic() - started),
+        }
         email_content = render_email(
-            selected, source_counts=source_counts, tldr_stats=tldr_stats
+            selected, source_counts=source_counts, tldr_stats=tldr_stats, stats=stats
         )
         send_email(self.config, email_content)
         logger.info("Email sent successfully")
