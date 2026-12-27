@@ -107,3 +107,16 @@ def test_render_email_has_feedback_buttons():
     assert "issues/new?title=" in html
     assert "%F0%9F%91%8D" in html  # 👍
     assert "%F0%9F%91%8E" in html  # 👎
+
+
+def test_render_email_has_stats_footer():
+    # AC-41：邮件底部有运行统计
+    paper = make_sample_paper(score=7.0, tldr="ok")
+    html = render_email(
+        [paper],
+        stats={"fetched": 494, "reranked": 240, "selected": 18, "seconds": 350},
+    )
+    assert "抓取 494" in html
+    assert "精选 240" in html
+    assert "入选 18" in html
+    assert "6 分钟" in html
