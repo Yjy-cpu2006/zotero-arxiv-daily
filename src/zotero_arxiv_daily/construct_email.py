@@ -234,10 +234,25 @@ def _render_card(p: Paper) -> str:
     )
 
 
+def get_footer_html(stats: dict) -> str:
+    """邮件底部一行运行统计：抓取 → 精选 → 入选，加耗时。"""
+    seconds = int(stats.get("seconds", 0) or 0)
+    minutes = seconds / 60
+    duration = f"{minutes:.0f} 分钟" if minutes >= 1 else f"{seconds} 秒"
+    return (
+        '<div style="font-family:Arial,sans-serif;font-size:12px;color:#8494a8;'
+        'padding:16px 0 4px;border-top:1px solid #e4e9f0;margin-top:16px">'
+        f"抓取 {stats.get('fetched', 0)} → 精选 {stats.get('reranked', 0)} → 入选 "
+        f"{stats.get('selected', 0)} · 耗时 {duration}"
+        "</div>"
+    )
+
+
 def render_email(
     papers: list[Paper],
     source_counts: dict[str, int] | None = None,
     tldr_stats: dict | None = None,
+    stats: dict | None = None,
 ) -> str:
     from datetime import datetime, timezone, timedelta
 
@@ -245,6 +260,8 @@ def render_email(
     parts = [get_header_html(source_counts, date_label)]
     if tldr_stats and tldr_stats.get("warn"):
         parts.append(get_tldr_warning_html(tldr_stats))
+    if stats:
+        parts.append(get_footer_html(stats))
     if len(papers) == 0:
         return framework.replace("__CONTENT__", "".join(parts) + get_empty_html())
 
