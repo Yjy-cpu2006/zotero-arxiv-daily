@@ -48,6 +48,10 @@ class SemanticScholarRetriever(BaseRetriever):
                 for topic, kws in keywords.items()]
 
     def _retrieve_raw_papers(self) -> list[dict[str, Any]]:
+        if not self.api_key:
+            # 无密钥的共享通道现在基本必然 429（本机与 CI 均实测），没有密钥就别浪费请求
+            logger.info("Semantic Scholar skipped: S2_API_KEY not set")
+            return []
         today = date.today()
         year_from = today.year - YEARS_BACK
         raw: list[dict[str, Any]] = []
