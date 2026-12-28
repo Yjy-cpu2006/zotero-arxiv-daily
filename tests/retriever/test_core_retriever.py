@@ -1,7 +1,7 @@
 
 
 def test_convert_to_paper_uses_doi_and_download():
-    from zotero_arxiv_daily.retriever.core import CoreRetriever
+    from zotero_arxiv_daily.retriever.core_retriever import CoreRetriever
 
     r = CoreRetriever.__new__(CoreRetriever)
     paper = r.convert_to_paper({
