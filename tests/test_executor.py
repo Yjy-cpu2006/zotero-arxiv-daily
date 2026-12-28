@@ -441,3 +441,12 @@ def test_feedback_adjusts_quotas(config):
     assert counts["生物制药"] == 4
     assert counts["生物学"] == 2
     assert counts["微生物"] == 3
+
+
+def test_retrievers_match_source_config(config):
+    # AC-44：只按 executor.source 实例化检索器；core 不在列表里就不出现
+    from zotero_arxiv_daily.executor import Executor
+
+    ex = Executor(config)
+    assert set(ex.retrievers.keys()) == set(config.executor.source)
+    assert "core" not in ex.retrievers
