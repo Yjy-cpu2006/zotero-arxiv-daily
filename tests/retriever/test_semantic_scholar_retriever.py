@@ -1,7 +1,7 @@
 
 
 def test_convert_to_paper_prefers_doi_then_arxiv():
-    from zotero_arxiv_daily.retriever.semantic_scholar import SemanticScholarRetriever
+    from zotero_arxiv_daily.retriever.semantic_scholar_retriever import SemanticScholarRetriever
 
     r = SemanticScholarRetriever.__new__(SemanticScholarRetriever)
 
