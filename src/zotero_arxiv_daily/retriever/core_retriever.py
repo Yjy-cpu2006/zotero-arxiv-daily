@@ -46,6 +46,9 @@ class CoreRetriever(BaseRetriever):
                 for topic, kws in keywords.items()]
 
     def _retrieve_raw_papers(self) -> list[dict[str, Any]]:
+        if not self.api_key:
+            logger.info("CORE skipped: CORE_API_KEY not set")
+            return []
         year_from = date.today().year - YEARS_BACK
         raw: list[dict[str, Any]] = []
         seen: set[str] = set()
