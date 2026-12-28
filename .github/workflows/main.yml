@@ -46,3 +46,21 @@ jobs:
         with:
           path: .state
           key: seen-${{ github.run_id }}
+      - name: Notify Feishu via push-bot
+        if: always()
+        env:
+          PUSH_KEY: ${{ secrets.PUSH_KEY }}
+          STATUS: ${{ job.status }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ "$STATUS" = "success" ]; then
+            TITLE="文献雷达✅ 运行成功"
+            BODY="今日推荐已生成并发送邮箱。运行详情: $RUN_URL"
+          else
+            TITLE="文献雷达❌ 运行失败"
+            BODY="运行状态: $STATUS，点开查日志: $RUN_URL"
+          fi
+          curl -s -G "https://push-bot.zfxy2006.workers.dev/push" \
+            --data-urlencode "key=$PUSH_KEY" \
+            --data-urlencode "title=$TITLE" \
+            --data-urlencode "body=$BODY"
