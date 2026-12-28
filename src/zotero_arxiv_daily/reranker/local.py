@@ -3,6 +3,8 @@ import logging
 import warnings
 import numpy as np
 from loguru import logger
+
+MAX_CACHE_ENTRIES = 3000
 @register_reranker("local")
 class LocalReranker(BaseReranker):
     def _encode_corpus_cached(self, encoder, texts: list[str], encode_kwargs: dict):
@@ -33,6 +35,9 @@ class LocalReranker(BaseReranker):
             new_emb = encoder.encode(new_texts, **encode_kwargs, show_progress_bar=True)
             for (i, h), vec in zip(missing, new_emb):
                 cache[h] = vec
+            if len(cache) > MAX_CACHE_ENTRIES:
+                # 只保留最近加入的条目，防止缓存随天数无限膨胀
+                cache = dict(list(cache.items())[-MAX_CACHE_ENTRIES:])
             try:
                 os.makedirs(".state", exist_ok=True)
                 np.savez(path, keys=np.array(list(cache.keys())),
@@ -67,7 +72,8 @@ class LocalReranker(BaseReranker):
             encode_kwargs = self.config.reranker.local.encode_kwargs
         else:
             encode_kwargs = {}
-        s1_feature = encoder.encode(s1,**encode_kwargs,show_progress_bar=True)
+        # 候选论文也走同一份逐条缓存：跨天重复出现的候选不必重算编码
+        s1_feature = self._encode_corpus_cached(encoder, s1, encode_kwargs)
         # Zotero 语料几乎不变：嵌入缓存到 .state，语料不变时省掉一次全量编码
         s2_feature = self._encode_corpus_cached(encoder, s2, encode_kwargs)
         sim = encoder.similarity(s1_feature, s2_feature)
