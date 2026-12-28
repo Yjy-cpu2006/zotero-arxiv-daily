@@ -20,6 +20,7 @@ jobs:
           SENDER: ${{ secrets.SENDER }}
           RECEIVER: ${{ secrets.RECEIVER }}
           SENDER_PASSWORD: ${{ secrets.SENDER_PASSWORD }}
+          PUSH_KEY: ${{ secrets.PUSH_KEY }}
         run: |
           python3 - <<'PY'
           import json, os, smtplib, subprocess
@@ -62,6 +63,25 @@ jobs:
               raise SystemExit(0)
 
           print("异常:", detail)
+
+          push_key = os.environ.get("PUSH_KEY", "")
+          if push_key:
+              try:
+                  import urllib.parse, urllib.request
+                  qs = urllib.parse.urlencode({
+                      "key": push_key,
+                      "title": "文献雷达🚨 看门狗报警",
+                      "body": detail + "
+
+查看：https://github.com/" + repo + "/actions",
+                  })
+                  with urllib.request.urlopen(
+                      "https://push-bot.zfxy2006.workers.dev/push?" + qs, timeout=30
+                  ) as resp:
+                      print("飞书报警已推送:", resp.read().decode()[:120])
+              except Exception as e:
+                  print("飞书推送失败:", e)
+
           body = (
               "Zotero arXiv Daily 服务端看门狗报告\n\n" + detail +
               f"\n\n查看：https://github.com/{repo}/actions"
